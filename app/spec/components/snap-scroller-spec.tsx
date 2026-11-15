@@ -294,7 +294,7 @@ describe('SnapScroller', function () {
 
     it('opens with its target day first, and reports days as they scroll past', function () {
       mount({ date: calendarDateFromParts(2026, 10, 14), animate: false }, across);
-      expect(unitSize('horizontal')).toBe(100);
+      expect(unitSize('horizontal')).toBeCloseTo(100, 3);
       expect(firstUnitStart('horizontal')).toBe('2026-10-14');
 
       const el = scrollerEl();

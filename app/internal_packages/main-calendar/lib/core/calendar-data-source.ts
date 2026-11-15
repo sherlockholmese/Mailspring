@@ -1,3 +1,4 @@
+import moment from 'moment';
 import Rx from 'rx-lite';
 import {
   Event,
@@ -30,6 +31,7 @@ export interface EventAttendee {
 type ICAL = typeof import('ical.js').default;
 type ICALEvent = InstanceType<ICAL['Event']>;
 type ICALTime = InstanceType<ICAL['Time']>;
+type ICALComponent = InstanceType<ICAL['Component']>;
 
 /** An ICAL.Time's date, taken from its parts so no timezone is applied on the way. */
 function dateFromICALTime(time: ICALTime): CalendarDate {
@@ -60,6 +62,14 @@ export function isEventSelected(
  */
 export function isTimed(e: EventOccurrence): e is TimedOccurrence {
   return e.isAllDay === false;
+}
+
+/**
+ * Whether the week and day views draw it in the all-day row: an all-day event, or a timed one of
+ * a day or more, counted to the same clock time a day later so a DST change doesn't tip it.
+ */
+export function inAllDayRow(e: EventOccurrence): boolean {
+  return !isTimed(e) || e.end >= moment.unix(e.start).add(1, 'day').unix();
 }
 
 /**
@@ -147,13 +157,10 @@ interface OccurrenceBase {
   location: string;
   description: string;
   isCancelled: boolean;
-  /**
-   * True if this event should display with "pending" styling (hatched pattern).
-   * This includes:
-   * - Events with STATUS=TENTATIVE
-   * - Events where the current user is an attendee but hasn't accepted (NEEDS-ACTION or TENTATIVE)
-   */
+  /** Tentative, drawn striped: STATUS=TENTATIVE, or our own answer is Maybe. */
   isPending: boolean;
+  /** An invitation we haven't answered, drawn with a dashed outline. */
+  isAwaitingMyResponse?: boolean;
   /**
    * True when this account organizes the event, or nobody does, or its ORGANIZER is the address
    * of the calendar it sits on and the server says that calendar is ours (Google writes a
@@ -172,7 +179,7 @@ interface OccurrenceBase {
   recurrenceIdStart?: number;
   /** True if this event is part of a recurring series (has RRULE/RDATE) */
   isRecurring: boolean;
-  organizer: { email: string } | null;
+  organizer: { email: string; name?: string } | null;
   attendees: EventAttendee[];
 
   /** True if this is a synthetic drag preview event (not a real event) */
@@ -228,6 +235,10 @@ export function ownCalendarAddresses(calendars: Calendar[]): Map<string, string>
   );
 }
 
+export function readOnlyCalendarIds(calendars: Calendar[]): Set<string> {
+  return new Set(calendars.filter((c) => c.readOnly).map((c) => c.id));
+}
+
 /** Strip mailto: prefix from email addresses (common in iCalendar data) */
 function normalizeEmail(email: string): string {
   return email.replace(/^mailto:/i, '');
@@ -258,6 +269,7 @@ export class CalendarDataSource {
           startUnix,
           endUnix,
           ownCalendarAddresses: ownCalendarAddresses(cals),
+          readOnlyCalendarIds: readOnlyCalendarIds(cals),
         }),
       })
     );
@@ -347,10 +359,10 @@ function occurrenceFromICS(args: {
     return !!account && account.id === event.accountId;
   };
 
-  // Pending styling also covers an event I'm invited to but haven't answered
   const myAttendee = attendees.find((a) => a.email && isThisAccount(a.email));
   const myPartstat = myAttendee?.partstat?.toUpperCase();
-  const isAwaitingMyResponse = myAttendee && myPartstat !== 'ACCEPTED' && myPartstat !== 'DECLINED';
+  const isAwaitingMyResponse =
+    !!myAttendee && !['ACCEPTED', 'DECLINED', 'TENTATIVE'].includes(myPartstat);
 
   const organizerEmail = item.organizer
     ? normalizeEmail(CalendarUtils.emailFromParticipantURI(String(item.organizer)) || '')
@@ -382,13 +394,19 @@ function occurrenceFromICS(args: {
     startDate,
     endDate,
     isCancelled: status === 'CANCELLED',
-    isPending: status === 'TENTATIVE' || !!isAwaitingMyResponse,
+    isPending: status === 'TENTATIVE' || myPartstat === 'TENTATIVE',
+    isAwaitingMyResponse,
     isMine: !organizerEmail || iAmOrganizer,
     isFree: item.component?.getFirstPropertyValue('transp') === 'TRANSPARENT',
     isException: args.isException ?? !!rid,
     recurrenceIdStart: rid ? (rid as any).toJSDate().getTime() / 1000 : undefined,
     isRecurring: args.isRecurring,
-    organizer: organizerEmail ? { email: organizerEmail } : null,
+    organizer: organizerEmail
+      ? {
+          email: organizerEmail,
+          name: item.component?.getFirstProperty('organizer')?.getFirstParameter('cn') || '',
+        }
+      : null,
     attendees,
   };
 
@@ -397,20 +415,73 @@ function occurrenceFromICS(args: {
     : { ...base, isAllDay: false, start: startUnix, end: endUnix };
 }
 
+interface ExceptionSource {
+  exception: Event;
+  /** Null when a later master copy no longer holds the occurrence. */
+  event: ICALEvent | null;
+  /** The row's copy is later than its master's, so it redraws the master's version of the slot. */
+  replacesMasters: boolean;
+}
+
 /**
- * The VEVENT an exception row stands for. The engine stores the whole calendar resource on every
- * row it holds, master included, so it is the one whose RECURRENCE-ID the row names; a resource
- * holding the exception alone has only that one.
+ * The VEVENT an exception row is drawn from, out of the later of its own copy and its series'
+ * master row's copy. A sync gives every row of a UID the whole resource (Mailspring-Sync
+ * DAVWorker.cpp storeResource, MicrosoftCalendarWorker.cpp ingestEvent), but a task's local phase
+ * writes only its own row (TaskProcessor::performLocalSyncbackEvent), so rows disagree until a sync
+ * stores the server's copy again, and an engine before Mailspring-Sync#187 left older rows behind.
+ * A later master copy without the row's RECURRENCE-ID cancelled that occurrence or split it into a
+ * new series.
  */
-function exceptionICSEvent(exception: Event): ICALEvent {
-  const { root, event } = CalendarUtils.parseICSString(exception.ics);
-  const own = root.getAllSubcomponents('vevent').find((vevent) => {
-    const rid = vevent.getFirstPropertyValue('recurrence-id') as ICALTime | null;
-    return rid && rid.toICALString() === exception.recurrenceId;
-  });
-  if (!own) return event;
+function exceptionSource(exception: Event, mastersCopy: ICALComponent | null): ExceptionSource {
   const ICAL: ICAL = require('ical.js');
-  return new ICAL.Event(own);
+  const named = (root: ICALComponent) =>
+    root.getAllSubcomponents('vevent').find((vevent) => {
+      const rid = vevent.getFirstPropertyValue('recurrence-id') as ICALTime | null;
+      return rid && rid.toICALString() === exception.recurrenceId;
+    });
+  const own = CalendarUtils.parseICSString(exception.ics);
+  if (mastersCopy && isLaterCopy(mastersCopy, own.root)) {
+    const vevent = named(mastersCopy);
+    return { exception, event: vevent ? new ICAL.Event(vevent) : null, replacesMasters: false };
+  }
+  const vevent = named(own.root);
+  if (!vevent) {
+    return { exception, event: own.event, replacesMasters: false };
+  }
+  return {
+    exception,
+    event: new ICAL.Event(vevent),
+    replacesMasters: !!mastersCopy && isLaterCopy(own.root, mastersCopy),
+  };
+}
+
+/**
+ * Whether copy `a` of a resource changed after copy `b`, by the newest DTSTAMP on their VEVENTs.
+ * Without a METHOD, DTSTAMP is when the store last revised the component (RFC 5545 3.8.7.2).
+ * Google sets it to LAST-MODIFIED; Graph's copies carry it alone (GraphICS.cpp). A copy with a
+ * VEVENT lacking one can't be judged, so neither copy is later.
+ */
+function isLaterCopy(a: ICALComponent, b: ICALComponent): boolean {
+  return lastStamped(a) > lastStamped(b);
+}
+
+function lastStamped(root: ICALComponent): number {
+  return Math.max(
+    ...root
+      .getAllSubcomponents('vevent')
+      .map(
+        (vevent) =>
+          (vevent.getFirstPropertyValue('dtstamp') as ICALTime | null)?.toUnixTime() ?? NaN
+      )
+  );
+}
+
+function readableRoot(ics: string): ICALComponent | null {
+  try {
+    return CalendarUtils.parseICSString(ics).root;
+  } catch (err) {
+    return null;
+  }
 }
 
 export function occurrencesForEvents(
@@ -419,149 +490,213 @@ export function occurrencesForEvents(
     startUnix,
     endUnix,
     ownCalendarAddresses = new Map<string, string>(),
-  }: { startUnix: number; endUnix: number; ownCalendarAddresses?: Map<string, string> }
+    readOnlyCalendarIds = new Set<string>(),
+    include = () => true,
+  }: {
+    startUnix: number;
+    endUnix: number;
+    ownCalendarAddresses?: Map<string, string>;
+    /** Copies on these calendars are left out where another copy already draws that occurrence. */
+    readOnlyCalendarIds?: Set<string>;
+    /** Which occurrences to draw. One left out doesn't stand in for a read-only copy. */
+    include?: (occurrence: EventOccurrence) => boolean;
+  }
 ) {
-  const occurrences: EventOccurrence[] = [];
-
-  // Group events by icsUID to handle master/exception relationships
-  const eventsByUid = new Map<string, Event[]>();
+  // A series is its master plus exception rows on one calendar. The same UID can sit on several
+  // calendars at once (the organizer's and a guest's account, a room, a colleague's calendar),
+  // and each copy is drawn on its own: its exceptions are judged against its own master.
+  const seriesRows = new Map<string, Event[]>();
   for (const event of results) {
-    const uid = event.icsuid;
-    if (!eventsByUid.has(uid)) {
-      eventsByUid.set(uid, []);
+    const key = `${event.calendarId}:${event.icsuid}`;
+    if (!seriesRows.has(key)) {
+      seriesRows.set(key, []);
     }
-    eventsByUid.get(uid).push(event);
+    seriesRows.get(key).push(event);
   }
 
-  // Process each group of events with the same UID
-  for (const [, events] of eventsByUid) {
-    // Separate master from exceptions
-    const master = events.find((e) => !e.recurrenceId);
-    const exceptions = events.filter((e) => e.recurrenceId);
-
-    // Track occurrence start times generated from master expansion
-    // to avoid duplicates when exceptions are in the same ICS file
-    const expandedStartTimes = new Set<number>();
-
-    // Expand the master event's ICS (handles exceptions in same ICS file)
-    if (master) {
-      try {
-        // The budget is derived from the series' own frequency rather than fixed. It was
-        // 100, which is not a limit on work but on how far back a series may begin: a
-        // weekly meeting older than about two years never reached the present, so it
-        // expanded to nothing and vanished from the calendar entirely.
-        const expanded = ICSEventHelpers.expandBetween(
-          master.ics,
-          master.recurrenceStart,
-          startUnix,
-          endUnix
-        );
-
-        const masterIsRecurring = ICSEventHelpers.isRecurringEvent(master.ics);
-
-        expanded.forEach((e) => {
-          const start = e.startDate.toJSDate().getTime() / 1000;
-          const item = ICSEventHelpers.expandedEvent(e);
-          expandedStartTimes.add(start);
-
-          occurrences.push(
-            occurrenceFromICS({
-              // Key on the occurrence start, not the expansion index: idx depends on the query
-              // range, so the same occurrence got a different id per view — breaking selection
-              // (and React keys) when switching views. The start is stable across ranges.
-              id: CalendarUtils.occurrenceId(master.id, start),
-              event: master,
-              item,
-              startTime: e.startDate,
-              endTime: e.endDate,
-              ownCalendarAddresses,
-              isRecurring: masterIsRecurring,
-            })
-          );
-        });
-      } catch (err) {
-        console.error(`Failed to expand ICS for event ${master.id}:`, err);
-        // Fallback: show the master event as a single occurrence so it doesn't vanish.
-        // Push it only when rs/re are finite — null/non-finite derive to NaN or 1970 dates
-        // that render nowhere. Guard the push, not the iteration: a bad master must still
-        // fall through to this UID's standalone exceptions below.
-        if (Number.isFinite(master.recurrenceStart) && Number.isFinite(master.recurrenceEnd)) {
-          const isAllDay = master.recurrenceEnd - master.recurrenceStart >= 82800;
-          const { startDate, endDate } = coveredDates(
-            master.recurrenceStart,
-            master.recurrenceEnd,
-            isAllDay
-          );
-
-          // Expansion failed, so there's no DATE flag to read — isAllDay fell back on
-          // duration above. A recurring master's columns can hold one occurrence's span, so
-          // a series can misread as all-day here.
-          const errorBase: OccurrenceBase = {
-            id: `${master.id}-e0`,
-            accountId: master.accountId,
-            calendarId: master.calendarId,
-            title: '(Error expanding event)',
-            location: '',
-            description: '',
-            startDate,
-            endDate,
-            isCancelled: false,
-            isPending: false,
-            isMine: true,
-            isException: false,
-            isRecurring: false,
-            organizer: null,
-            attendees: [],
-          };
-          occurrences.push(
-            isAllDay
-              ? { ...errorBase, isAllDay: true }
-              : {
-                  ...errorBase,
-                  isAllDay: false,
-                  start: master.recurrenceStart,
-                  end: master.recurrenceEnd,
-                }
-          );
-        }
-      }
+  // A read-only copy is one nobody can act on, such as a holiday calendar subscribed from
+  // several accounts, so it is drawn only where no other copy of that UID has the same start.
+  // Writable copies come first so every one of them is drawn. Read-only ones go in calendar order,
+  // so the same copy, and its color, is drawn whatever order the rows were read in.
+  const isReadOnly = (rows: Event[]) => readOnlyCalendarIds.has(rows[0].calendarId);
+  const series = [...seriesRows.values()].sort(
+    (a, b) =>
+      +isReadOnly(a) - +isReadOnly(b) ||
+      (isReadOnly(a) ? a[0].calendarId.localeCompare(b[0].calendarId) : 0)
+  );
+  const occurrences: EventOccurrence[] = [];
+  const drawn = new Set<string>();
+  for (const rows of series) {
+    for (const occurrence of seriesOccurrences(rows, {
+      startUnix,
+      endUnix,
+      ownCalendarAddresses,
+    })) {
+      const key = `${rows[0].icsuid}:${occurrenceStartUnix(occurrence)}`;
+      if ((isReadOnly(rows) && drawn.has(key)) || !include(occurrence)) continue;
+      drawn.add(key);
+      occurrences.push(occurrence);
     }
+  }
+  return occurrences;
+}
 
-    // Standalone exception rows, unless the master's expansion already drew them. The start
-    // compared is the row's own VEVENT read here, not its recurrenceStart column: the sync engine
-    // computes that column, and it need not read a zoned time to the same second.
-    for (const exception of exceptions) {
-      try {
-        const icsEvent = exceptionICSEvent(exception);
-        const occStart = icsEvent.startDate.toJSDate().getTime() / 1000;
-        const occEnd = icsEvent.endDate.toJSDate().getTime() / 1000;
-        if (expandedStartTimes.has(occStart)) {
-          continue;
-        }
+/** The occurrences one calendar's rows for a UID draw: its master's expansion and its exceptions. */
+function seriesOccurrences(
+  events: Event[],
+  {
+    startUnix,
+    endUnix,
+    ownCalendarAddresses,
+  }: { startUnix: number; endUnix: number; ownCalendarAddresses: Map<string, string> }
+): EventOccurrence[] {
+  const occurrences: EventOccurrence[] = [];
 
-        // Skip if outside the visible range
-        if (occEnd < startUnix || occStart > endUnix) {
-          continue;
+  // Separate master from exceptions
+  const master = events.find((e) => !e.recurrenceId);
+  const exceptions = events.filter((e) => e.recurrenceId);
+  const mastersCopy = master && exceptions.length > 0 ? readableRoot(master.ics) : null;
+  const sources: ExceptionSource[] = [];
+  for (const exception of exceptions) {
+    try {
+      sources.push(exceptionSource(exception, mastersCopy));
+    } catch (err) {
+      console.error(`Failed to parse ICS for exception ${exception.id}:`, err);
+    }
+  }
+  // Slots a later exception row draws, so the master's older copy doesn't draw them too.
+  const replacedSlots = new Set(
+    sources
+      .filter((source) => source.replacesMasters)
+      .map((source) => source.event.recurrenceId.toUnixTime())
+  );
+
+  // Track occurrence start times generated from master expansion
+  // to avoid duplicates when exceptions are in the same ICS file
+  const expandedStartTimes = new Set<number>();
+
+  // Expand the master event's ICS (handles exceptions in same ICS file)
+  if (master) {
+    try {
+      // The budget is derived from the series' own frequency rather than fixed. It was
+      // 100, which is not a limit on work but on how far back a series may begin: a
+      // weekly meeting older than about two years never reached the present, so it
+      // expanded to nothing and vanished from the calendar entirely.
+      const expanded = ICSEventHelpers.expandBetween(
+        master.ics,
+        master.recurrenceStart,
+        startUnix,
+        endUnix
+      );
+
+      const masterIsRecurring = ICSEventHelpers.isRecurringEvent(master.ics);
+
+      expanded.forEach((e) => {
+        if (e.recurrenceId && replacedSlots.has(e.recurrenceId.toUnixTime())) {
+          return;
         }
+        const start = e.startDate.toJSDate().getTime() / 1000;
+        const item = ICSEventHelpers.expandedEvent(e);
+        expandedStartTimes.add(start);
 
         occurrences.push(
           occurrenceFromICS({
-            id: `${exception.id}-e0`,
-            event: exception,
-            item: icsEvent,
-            startTime: icsEvent.startDate,
-            endTime: icsEvent.endDate,
-            isRecurring: true, // exceptions only exist for a series
-            isException: true,
+            // Key on the occurrence start, not the expansion index: idx depends on the query
+            // range, so the same occurrence got a different id per view — breaking selection
+            // (and React keys) when switching views. The start is stable across ranges.
+            id: CalendarUtils.occurrenceId(master.id, start),
+            event: master,
+            item,
+            startTime: e.startDate,
+            endTime: e.endDate,
             ownCalendarAddresses,
+            isRecurring: masterIsRecurring,
           })
         );
-      } catch (err) {
-        console.error(`Failed to parse ICS for exception ${exception.id}:`, err);
+      });
+    } catch (err) {
+      console.error(`Failed to expand ICS for event ${master.id}:`, err);
+      // Fallback: show the master event as a single occurrence so it doesn't vanish.
+      // Push it only when rs/re are finite — null/non-finite derive to NaN or 1970 dates
+      // that render nowhere. Guard the push, not the iteration: a bad master must still
+      // fall through to this series' standalone exceptions below.
+      if (Number.isFinite(master.recurrenceStart) && Number.isFinite(master.recurrenceEnd)) {
+        const isAllDay = master.recurrenceEnd - master.recurrenceStart >= 82800;
+        const { startDate, endDate } = coveredDates(
+          master.recurrenceStart,
+          master.recurrenceEnd,
+          isAllDay
+        );
+
+        // Expansion failed, so there's no DATE flag to read — isAllDay fell back on
+        // duration above. A recurring master's columns can hold one occurrence's span, so
+        // a series can misread as all-day here.
+        const errorBase: OccurrenceBase = {
+          id: `${master.id}-e0`,
+          accountId: master.accountId,
+          calendarId: master.calendarId,
+          title: '(Error expanding event)',
+          location: '',
+          description: '',
+          startDate,
+          endDate,
+          isCancelled: false,
+          isPending: false,
+          isMine: true,
+          isException: false,
+          isRecurring: false,
+          organizer: null,
+          attendees: [],
+        };
+        occurrences.push(
+          isAllDay
+            ? { ...errorBase, isAllDay: true }
+            : {
+                ...errorBase,
+                isAllDay: false,
+                start: master.recurrenceStart,
+                end: master.recurrenceEnd,
+              }
+        );
       }
     }
   }
 
+  // Standalone exception rows, unless the master's expansion already drew them. The start
+  // compared is the row's VEVENT read above, not its recurrenceStart column: the sync engine
+  // computes that column, and it need not read a zoned time to the same second.
+  for (const { exception, event: icsEvent } of sources) {
+    if (!icsEvent) {
+      continue;
+    }
+    try {
+      const occStart = icsEvent.startDate.toJSDate().getTime() / 1000;
+      const occEnd = icsEvent.endDate.toJSDate().getTime() / 1000;
+      if (expandedStartTimes.has(occStart)) {
+        continue;
+      }
+
+      // Skip if outside the visible range
+      if (occEnd < startUnix || occStart > endUnix) {
+        continue;
+      }
+
+      occurrences.push(
+        occurrenceFromICS({
+          id: `${exception.id}-e0`,
+          event: exception,
+          item: icsEvent,
+          startTime: icsEvent.startDate,
+          endTime: icsEvent.endDate,
+          isRecurring: true, // exceptions only exist for a series
+          isException: true,
+          ownCalendarAddresses,
+        })
+      );
+    } catch (err) {
+      console.error(`Failed to parse ICS for exception ${exception.id}:`, err);
+    }
+  }
   return occurrences;
 }
 
@@ -631,4 +766,89 @@ export function focusedEventInfoForEvents(
   }
 
   return occurrence ? { id: occurrence.id, start: occurrenceStartUnix(occurrence) } : null;
+}
+
+/** An event named by UID, as an invitation's View in Calendar link names it. */
+export interface EventRef {
+  icsuid: string;
+  accountId: string;
+  /** Picks one copy when the account holds the event on several calendars. */
+  calendarId?: string;
+  recurrenceIdStart?: number;
+}
+
+/** The occurrence `focusedEventInfoForEvents` picks for an event named by UID. */
+export async function focusedOccurrenceForIcsuid(
+  { icsuid, accountId, calendarId, recurrenceIdStart }: EventRef,
+  calendars: Calendar[],
+  nowUnix = Date.now() / 1000
+): Promise<EventOccurrence | null> {
+  const events = await DatabaseStore.findAll<Event>(Event).where(
+    calendarId ? { icsuid, accountId, calendarId } : { icsuid, accountId }
+  );
+  const info = focusedEventInfoForEvents(events, nowUnix, recurrenceIdStart);
+  if (!info) return null;
+  // Expanded again with our calendars, so a meeting a secondary calendar of ours organizes is ours.
+  const occurrences = occurrencesForEvents(events, {
+    startUnix: info.start - 1,
+    endUnix: info.start + 1,
+    ownCalendarAddresses: ownCalendarAddresses(calendars),
+  });
+  return occurrences.find((o) => o.id === info.id) ?? null;
+}
+
+/**
+ * Which panel a selection shows, null for none. A series' occurrences share an event id, but not
+ * a field's just-saved text. The slot survives a move, so moving an occurrence keeps its panel.
+ */
+export function panelKey(selected: EventOccurrence[]) {
+  if (selected.length !== 1) return null;
+  const [event] = selected;
+  const eventId = CalendarUtils.parseOccurrenceId(event.id).eventId;
+  return event.isRecurring ? `${eventId}@${occurrenceSlot(event)}` : eventId;
+}
+
+/** An occurrence's id embeds its start; a series exception stored as its own row keeps its id. */
+export function movedOccurrenceId(occurrence: EventOccurrence, event: Event, newStart: number) {
+  return event.isRecurrenceException()
+    ? occurrence.id
+    : CalendarUtils.occurrenceId(event.id, newStart);
+}
+
+/** The occurrence as its row draws it now; null once it's gone or a move landed unpredicted. */
+export async function currentOccurrence(
+  occurrence: EventOccurrence,
+  pendingMoves: Map<string, { start: number; staleIcs: string }>,
+  calendars: Calendar[]
+): Promise<EventOccurrence | null> {
+  const event = await DatabaseStore.find<Event>(
+    Event,
+    CalendarUtils.parseOccurrenceId(occurrence.id).eventId
+  );
+  const pending = pendingMoves.get(occurrence.id);
+  if (!event) return pending ? occurrence : null;
+  if (pending && event.ics === pending.staleIcs) return occurrence;
+  pendingMoves.delete(occurrence.id);
+
+  const slot = occurrenceSlot(occurrence);
+  const start = pending ? pending.start : occurrenceStartUnix(occurrence);
+  // The expander stops at the first regular occurrence past the range, so an exception moved
+  // in from a later slot is reached only when the range runs to that slot.
+  // Re-expanded without the calendars, a meeting a secondary calendar of ours organizes would
+  // come back as somebody else's and the next arrow key would refuse to move it.
+  const sameId = occurrencesForEvents([event], {
+    startUnix: Math.min(slot, start) - 86400,
+    endUnix: Math.max(slot, start) + 86400,
+    ownCalendarAddresses: ownCalendarAddresses(calendars),
+  }).filter((o) => o.id === occurrence.id);
+  // An occurrence moved onto another's start shares its id; their slots tell them apart.
+  const current = sameId.find((o) => occurrenceSlot(o) === slot) || sameId[0];
+  if (current || pending || occurrence.isRecurring) return current || null;
+  // Retimed elsewhere (the editor, another device): a one-off event is still its only occurrence.
+  const all = occurrencesForEvents([event], {
+    startUnix: event.recurrenceStart - 86400,
+    endUnix: event.recurrenceEnd + 86400,
+    ownCalendarAddresses: ownCalendarAddresses(calendars),
+  });
+  return all.length === 1 ? all[0] : null;
 }

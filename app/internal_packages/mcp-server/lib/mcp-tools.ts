@@ -23,8 +23,11 @@ import {
   TaskFactory,
   TaskQueue,
   Actions,
+  SanitizeTransformer,
+  InlineStyleTransformer,
 } from 'mailspring-exports';
 import {
+  AccessCategory,
   checkAccessLevel,
   checkAccountAccess,
   checkFolderAccess,
@@ -262,7 +265,7 @@ function defineTool(
   name: string,
   description: string,
   schema: z.ZodRawShape,
-  accessCategory: 'read' | 'write' | 'send',
+  accessCategory: AccessCategory,
   handler: (args: any) => Promise<ToolResult>
 ) {
   server.tool(name, description, schema, (args: any) =>
@@ -333,6 +336,14 @@ export function registerResources(server: McpServer) {
       }
     }
   );
+}
+
+// Agent-written HTML gets the same treatment as pasted HTML: sanitized because it is
+// untrusted, then styles inlined because the composer drops <style> blocks and some
+// recipients' mail clients ignore them. Plaintext drafts skip this, as mailto bodies do:
+// they are always displayed as text, and HTML-escaping would send entities literally.
+async function prepareAgentHTML(html: string) {
+  return InlineStyleTransformer.run(SanitizeTransformer.runSync(html));
 }
 
 export function registerTools(server: McpServer) {
@@ -814,7 +825,8 @@ export function registerTools(server: McpServer) {
     }
   );
 
-  // ── Write Tools ──
+  // ── Draft Tools ──
+  // Only create drafts: they never send, move or flag existing mail.
 
   defineTool(
     server,
@@ -839,12 +851,16 @@ export function registerTools(server: McpServer) {
         .optional()
         .describe('Account ID to send from (uses default if omitted)'),
     },
-    'write',
+    'draft',
     async ({ to, cc, bcc, subject, body, accountId }) => {
+      // Decided once and pinned on the draft, so the await below can't race createDraft's
+      // own check of the Alt key.
+      const html = DraftFactory.useHTML();
       const fields: any = {
         to: to.map((c) => new Contact({ name: c.name || '', email: c.email })),
         subject,
-        body,
+        plaintext: !html,
+        body: html ? await prepareAgentHTML(body) : body,
       };
       if (cc) fields.cc = cc.map((c) => new Contact({ name: c.name || '', email: c.email }));
       if (bcc) fields.bcc = bcc.map((c) => new Contact({ name: c.name || '', email: c.email }));
@@ -886,7 +902,7 @@ export function registerTools(server: McpServer) {
         .default('reply')
         .describe('Reply type (default: reply)'),
     },
-    'write',
+    'draft',
     async ({ threadId, body, type }) => {
       const thread = await DatabaseStore.find<Thread>(Thread, threadId);
       if (!thread || !isThreadAllowed(thread)) return errorResult(`Thread '${threadId}' not found`);
@@ -902,7 +918,8 @@ export function registerTools(server: McpServer) {
         thread,
         type: type as 'reply' | 'reply-all',
       });
-      draft.body = `${body}\n\n${draft.body}`;
+      const reply = draft.plaintext ? body : await prepareAgentHTML(body);
+      draft.body = `${reply}\n\n${draft.body}`;
       draft.pristine = false;
 
       const task = new SyncbackDraftTask({ draft });
@@ -916,6 +933,8 @@ export function registerTools(server: McpServer) {
       });
     }
   );
+
+  // ── Write Tools ──
 
   defineTool(
     server,

@@ -1,4 +1,4 @@
-import moment, { Moment } from 'moment';
+import moment, { Moment } from 'moment-timezone';
 import classnames from 'classnames';
 import React from 'react';
 import { DateUtils } from 'mailspring-exports';
@@ -7,6 +7,8 @@ import { MiniMonthView, TabGroupContext } from 'mailspring-component-kit';
 type DatePickerProps = {
   value?: number;
   onChange?: (ms: number) => void;
+  /** The IANA zone the day is shown and picked in; the machine's own when omitted. */
+  timeZone?: string;
 };
 type DatePickerState = {
   focused: boolean;
@@ -22,20 +24,27 @@ export class DatePicker extends React.Component<DatePickerProps, DatePickerState
     onChange: () => {},
   };
 
+  _miniMonth = React.createRef<HTMLDivElement>();
+
   constructor(props) {
     super(props);
     this.state = { focused: false };
   }
 
   value() {
-    return this.props.value ? moment(this.props.value) : null;
+    if (!this.props.value) return null;
+    const { timeZone } = this.props;
+    return timeZone ? moment.tz(this.props.value, timeZone) : moment(this.props.value);
   }
 
   // Apply the time to the destination day rather than moving the value's own date: a
   // same-day-next-year intermediate can land in that year's spring-forward gap and gain an hour.
+  // `day` may be a local midnight from the mini month; only its date is read.
   _changeDay(day: Moment) {
     const val = this.value();
-    const next = day.set({
+    const { timeZone } = this.props;
+    const dayStart = timeZone ? moment.tz(day.format('YYYY-MM-DD'), timeZone) : day;
+    const next = dayStart.set({
       hour: val.hour(),
       minute: val.minute(),
       second: val.second(),
@@ -75,10 +84,31 @@ export class DatePicker extends React.Component<DatePickerProps, DatePickerState
     this.context?.shiftFocus(1);
   };
 
+  componentDidUpdate(prevProps: DatePickerProps, prevState: DatePickerState) {
+    if (this.state.focused && !prevState.focused) this._keepMiniMonthInView();
+  }
+
+  // The mini month is wider than most date fields, so it shifts sideways to stay inside whatever
+  // clips it: the event panel's scrolling body, or the window.
+  _keepMiniMonthInView() {
+    const el = this._miniMonth.current;
+    el.style.transform = '';
+    let clip = el.parentElement;
+    while (clip && getComputedStyle(clip).overflowX === 'visible') clip = clip.parentElement;
+    const bounds = clip ? clip.getBoundingClientRect() : { left: 0, right: window.innerWidth };
+    const rect = el.getBoundingClientRect();
+    const MARGIN = 8;
+    const dx = Math.max(
+      bounds.left + MARGIN - rect.left,
+      Math.min(0, bounds.right - MARGIN - rect.right)
+    );
+    if (dx) el.style.transform = `translateX(${dx}px)`;
+  }
+
   _renderMiniMonthView() {
     if (this.state.focused) {
       return (
-        <div className="mini-month-view-wrap">
+        <div className="mini-month-view-wrap" ref={this._miniMonth}>
           <MiniMonthView onChange={this._onSelectDay} value={this.value()} />
         </div>
       );
@@ -95,7 +125,7 @@ export class DatePicker extends React.Component<DatePickerProps, DatePickerState
     const val = this.value();
     let dayTxt = 'Click to set date';
     if (val) {
-      dayTxt = this.value().format(DateUtils.DATE_FORMAT_llll_NO_TIME);
+      dayTxt = DateUtils.dayString(val);
     }
 
     return (

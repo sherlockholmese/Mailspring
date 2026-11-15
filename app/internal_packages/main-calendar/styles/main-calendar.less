@@ -2,24 +2,6 @@
 @import 'ui-variables';
 @import 'ui-mixins';
 
-.attendee-status-colors() {
-  &.accepted .attendee-status {
-    background-color: #34c759;
-    color: white;
-  }
-
-  &.declined .attendee-status {
-    background-color: #ff3b30;
-    color: white;
-  }
-
-  &.tentative .attendee-status,
-  &.needs-action .attendee-status {
-    background-color: #8e8e93;
-    color: white;
-  }
-}
-
 .fixed-popover .calendar-event-popover {
   // The one action a read-only card offers. Drawn as a link rather than a .btn box so it
   // sits with the card's text instead of floating in a section of its own.
@@ -295,46 +277,6 @@
   }
 
   // ============================================
-  // Calendar Selector (for new events)
-  // ============================================
-  .calendar-selector {
-    display: flex;
-    align-items: center;
-    padding: @padding-small-vertical @padding-base-horizontal;
-    border-bottom: 1px solid @border-color-divider;
-
-    .calendar-selector-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      margin-right: 8px;
-      flex-shrink: 0;
-      border: 1px solid fade(@black, 15%);
-    }
-
-    select {
-      flex: 1;
-      background: transparent;
-      border: none;
-      color: @text-color;
-      font-size: @font-size-small;
-      cursor: pointer;
-      padding: 2px 4px;
-      border-radius: @border-radius-small;
-      min-width: 0;
-
-      &:hover {
-        background-color: @background-secondary;
-      }
-
-      &:focus {
-        outline: none;
-        box-shadow: 0 0 0 2px rgb(from @accent-primary r g b / 40%);
-      }
-    }
-  }
-
-  // ============================================
   // Location Video Input
   // ============================================
   .location-video-input {
@@ -510,8 +452,88 @@
   }
 }
 
+.fixed-popover-container:has(.quick-event-popover) {
+  .fixed-popover {
+    border: 1px solid @border-color-divider;
+    border-radius: 8px;
+    background: @background-primary;
+    box-shadow: 0 6px 20px fade(@black, 14%);
+    overflow: hidden;
+  }
+
+  .fixed-popover-pointer {
+    display: none;
+  }
+}
+
+.calendar-field() {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 4px;
+
+  &:hover:not(:focus-within) {
+    background: @list-hover-bg;
+  }
+
+  &:has(.clear-button) {
+    padding-right: 28px;
+  }
+
+  input,
+  input:focus {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+    font: inherit;
+    color: inherit;
+  }
+
+  .clear-button {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: @text-color;
+    opacity: 0.5;
+
+    &:hover {
+      opacity: 1;
+    }
+  }
+}
+
 .quick-event-popover {
-  width: 250px;
+  width: 260px;
+  display: flex;
+  flex-direction: column;
+
+  // Inset, so the text sits 12px from the popover's edge.
+  .quick-event-popover-field {
+    .calendar-field();
+    margin: 3px 4px 0;
+    font-size: 13px;
+  }
+
+  .quick-event-popover-hint {
+    margin-top: 3px;
+    padding: 6px 12px 8px;
+    border-top: 1px solid @border-color-divider;
+    font-size: 11px;
+    line-height: 15px;
+    color: @text-color-very-subtle;
+  }
 }
 
 // The toolbar makes every item a no-drag region; the empty space beside the controls still moves the window.
@@ -580,40 +602,19 @@
   }
 }
 
-// Event Search Bar - matches ThreadSearchBar styling
 .event-search-bar {
-  position: relative;
-  overflow: visible;
-  z-index: 100;
+  .search-bar();
   flex: 0 1 180px;
   min-width: 120px;
-  height: 23px;
-  font-weight: 400;
-  line-height: 23px;
-  background: @input-bg;
-  color: @text-color;
-  padding-left: @padding-xs-horizontal;
-  padding-right: @padding-xs-horizontal;
-  border-radius: @border-radius-base;
-  box-shadow: @shadow-border;
-  display: flex;
-  align-items: center;
 
   &.focused {
     box-shadow: 0 0 0 1px @accent-primary;
   }
 
   .search-accessory {
-    width: 15px;
-    height: 15px;
-    object-fit: contain;
-    zoom: 1 !important;
     flex-shrink: 0;
 
     &.clear {
-      color: @text-color-subtle;
-      width: 21px;
-      height: 21px;
       cursor: pointer;
     }
 
@@ -624,27 +625,7 @@
   }
 
   .event-search-input {
-    flex: 1;
-    height: 100%;
-    border: none;
-    background: transparent;
-    color: @text-color;
-    outline: none;
-    padding-left: @padding-xs-horizontal;
-    padding-right: @padding-xs-horizontal;
-    font-size: inherit;
-    line-height: inherit;
-    min-width: 0;
-
-    &:focus {
-      outline: none;
-      box-shadow: none;
-      border: none;
-    }
-
-    &::placeholder {
-      color: @text-color-very-subtle;
-    }
+    .search-bar-input();
   }
 
   // Wider than the field, which sits at the toolbar's right edge.
@@ -726,13 +707,17 @@
   }
 }
 
-// The macOS 26+ toolbar is taller and uses a capsule-shaped search field.
-:where(body.platform-darwin) .event-search-bar {
-  height: @toolbar-btn-height-darwin;
-  line-height: @toolbar-btn-height-darwin;
-  padding-left: @padding-base-horizontal;
-  padding-right: @padding-base-horizontal;
-  border-radius: (@toolbar-btn-height-darwin / 2);
+.sidebar-calendar-panel {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+
+  // The sidebar column draws the divider, as it does for the agenda below.
+  .event-panel {
+    border-left: none;
+  }
 }
 
 .mailspring-calendar.sidebar-agenda-panel {
@@ -756,11 +741,30 @@
   }
 }
 
+.agenda-in-this-email {
+  flex-shrink: 0;
+  margin-top: 4px;
+  padding: 8px;
+  border-top: 1px solid @border-color-divider;
+  border-bottom: 1px solid @border-color-divider;
+  background: color-mix(in srgb, @accent-primary 10%, @background-primary);
+
+  .agenda-in-this-email-label {
+    padding-bottom: 4px;
+    font-size: 12px;
+    line-height: 16px;
+    color: fadeout(@text-color, 35%);
+  }
+}
+
 .calendar-right-panel {
   position: relative;
   height: 100%;
+}
 
-  // The agenda under an open event keeps its layout, and so its scroll position.
+// The agenda under an open event keeps its layout, and so its scroll position.
+.calendar-right-panel,
+.sidebar-calendar-panel {
   .is-covered {
     visibility: hidden;
   }
@@ -809,14 +813,15 @@
     gap: 4px;
   }
 
-  .event-panel-more {
+  .event-panel-more,
+  .event-panel-view {
     width: 24px;
     height: 24px;
-    padding: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     color: @text-color-very-subtle;
+
+    img.content-mask {
+      background-color: @text-color-very-subtle;
+    }
   }
 
   .event-panel-body {
@@ -863,6 +868,32 @@
     }
   }
 
+  // Overhangs by the shadow, so the row doesn't move on hover. Times, dates and choices hover on
+  // their value alone.
+  .editable:hover,
+  .text-select:hover,
+  .event-panel-invitee-add .tokenizing-field-input:hover,
+  .time-picker-wrap input:hover,
+  .date-picker .day-text:hover {
+    border-radius: 2px;
+    background: @list-hover-bg;
+    box-shadow: 0 0 0 4px @list-hover-bg;
+  }
+
+  // Times and dates break between their parts, rather than clipping, in a narrow panel.
+  .event-panel-wrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 10px;
+
+    > * {
+      white-space: nowrap;
+    }
+  }
+
   .event-panel-icon {
     width: 16px;
     height: 16px;
@@ -874,7 +905,9 @@
   }
 
   .event-panel-subtle {
-    color: @text-color-very-subtle;
+    font-size: 12px;
+    line-height: 16px;
+    color: fadeout(@text-color, 35%);
   }
 
   .event-panel-invitees {
@@ -884,27 +917,149 @@
     flex-direction: column;
   }
 
+  // Under the guests, at their names' indent, as small as the summary line.
+  .event-panel-invitees-toggle {
+    align-self: flex-start;
+    margin: 2px 0 0 26px;
+    padding: 2px 0;
+    font: inherit;
+    font-size: 12px;
+    line-height: 16px;
+    color: fadeout(@text-color, 35%);
+
+    &:hover {
+      color: @text-color;
+    }
+  }
+
+  .event-panel-invitee-count {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 0;
+  }
+
+  // Each guest's dot sits in the icon column, so names line up with the other rows' text.
   .event-panel-invitee {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
+    gap: 10px;
     padding: 4px 0;
     .attendee-status-colors();
+    .attendee-status-dot();
 
+    > .event-panel-icon {
+      margin-top: 1px;
+    }
+  }
+
+  .event-panel-invitee-body {
+    flex: 1;
+    min-width: 0;
+
+    .answer-section {
+      margin-top: 4px;
+    }
+  }
+
+  .event-panel-invitee-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .event-panel-invitee-name {
+    flex: 1;
+
+    > div {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
+  .event-panel-invitee.removed .event-panel-invitee-name {
+    text-decoration: line-through;
+    color: @text-color-very-subtle;
+  }
+
+  .event-panel-invitee-remove {
+    width: 18px;
+    height: 18px;
+    color: @text-color-very-subtle;
+    visibility: hidden;
+  }
+
+  // Only the remove button shows: the row itself does nothing on click, so it takes no fill.
+  .event-panel-invitee.removable:hover,
+  .event-panel-invitee.removable:focus-within {
+    .event-panel-invitee-remove {
+      visibility: visible;
+    }
+  }
+
+  .event-panel-invitee-answer {
+    width: 18px;
+    height: 18px;
+    color: fadeout(@text-color, 35%);
+
+    &:hover,
+    &[aria-expanded='true'] {
+      color: @text-color;
+    }
+  }
+
+  .event-panel-invitee-add {
     .attendee-status {
-      width: 12px;
-      height: 12px;
-      margin-top: 3px;
-      flex-shrink: 0;
-      border-radius: 50%;
+      color: @text-color-very-subtle;
+    }
+
+    .event-attendees-hint {
+      font-size: 12px;
+      line-height: 16px;
+      color: fadeout(@text-color, 35%);
+    }
+
+    .event-panel-invitee-input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    // Without the token field's own label indent and padding, to sit like a guest's name.
+    .tokenizing-field-input {
+      position: relative;
       display: flex;
       align-items: center;
-      justify-content: center;
+      margin: 0;
+      padding: 0;
 
-      svg {
-        width: 7px;
-        height: 7px;
+      &:has(.clear-button) {
+        padding-right: 22px;
       }
+
+      input {
+        flex: 1;
+        min-width: 0;
+        height: auto;
+      }
+
+      .clear-button {
+        position: absolute;
+        top: 50%;
+        right: 0;
+        width: 18px;
+        height: 18px;
+        transform: translateY(-50%);
+        color: @text-color;
+        opacity: 0.5;
+
+        &:hover {
+          opacity: 1;
+        }
+      }
+    }
+
+    .placeholder {
+      left: 0;
+      color: @text-color-very-subtle;
     }
   }
 
@@ -916,15 +1071,21 @@
     white-space: nowrap;
   }
 
+  // The rest of the row, so the hover stops short of the icon only.
+  .event-panel-location {
+    flex: 1;
+  }
+
   .event-panel-notes {
     white-space: pre-line;
     overflow-wrap: anywhere;
   }
 
   // Fields read as text until they're focused, as on the design.
-  input.event-panel-title,
+  .event-panel-title input,
   input.event-panel-location,
   textarea.event-panel-notes,
+  .event-panel-invitee-add input,
   .time-picker-wrap input,
   select {
     border: none;
@@ -939,19 +1100,19 @@
     }
   }
 
+  .event-panel-title input,
   input.event-panel-location,
   textarea.event-panel-notes,
+  .event-panel-invitee-add input,
   .time-picker-wrap input,
   select {
     padding: 0;
     font: inherit;
   }
 
-  input.event-panel-title {
+  .event-panel-title input {
     width: 100%;
     height: auto;
-    box-sizing: border-box;
-    font-family: inherit;
   }
 
   input.event-panel-location,
@@ -965,27 +1126,17 @@
     overflow: hidden;
   }
 
-  .event-panel-select {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
+  .event-panel-conflict {
+    align-items: flex-start;
+    min-height: 0;
+    padding: 2px 0 4px;
+    font-size: 12px;
+    line-height: 16px;
+    color: @color-error;
 
-    select {
-      appearance: none;
-      field-sizing: content;
-      padding-right: 14px;
-    }
-
-    img.content-mask {
-      position: absolute;
-      right: 0;
-      pointer-events: none;
-      visibility: hidden;
-      background-color: @text-color-very-subtle;
-    }
-
-    &:hover img.content-mask {
-      visibility: visible;
+    .event-panel-icon {
+      margin-top: 1px;
+      color: @color-error;
     }
   }
 
@@ -997,11 +1148,27 @@
     }
   }
 
+  // As tall as its six weeks, so the padding holds at the bottom too.
+  .date-picker .mini-month-view {
+    box-sizing: border-box;
+    height: auto;
+    min-height: 0;
+    padding: 6px;
+    border-radius: 8px;
+  }
+
+  // As the time lists: under the field with a gap. DatePicker keeps it inside the panel.
+  .date-picker .mini-month-view-wrap {
+    top: calc(100% + 8px);
+    height: auto;
+  }
+
   .time-picker-wrap {
     width: auto;
 
     input {
-      width: 5em;
+      width: auto;
+      field-sizing: content;
     }
   }
 
@@ -1034,6 +1201,33 @@
     border: 1px solid @border-color-divider;
     border-radius: 8px;
     background: @background-secondary;
+  }
+
+  // The inner div holds no padding, which would keep the row from closing.
+  .event-panel-collapse {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 0.2s ease, opacity 0.2s ease;
+
+    > div {
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    // The section is its wrapper's only child, but sections still follow it.
+    .event-panel-section:last-child {
+      border-bottom: 1px solid @border-color-divider;
+    }
+
+    &.collapsed {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+  }
+
+  .event-panel-answer {
+    gap: 8px;
+    background: color-mix(in srgb, @accent-primary 10%, @background-primary);
   }
 
   .event-panel-change {
@@ -1080,41 +1274,34 @@
     }
   }
 
-  // Your answer is filled as the invitation header fills it.
-  // Joined like the toolbar's .button-group.
-  .event-panel-rsvp {
-    display: flex;
+  .event-panel-proposal-comment {
+    display: block;
+    width: 100%;
+    height: 62px;
+    padding: 6px 8px;
+    box-sizing: border-box;
+    border: 1px solid @border-color-divider;
+    border-radius: 6px;
+    background: @background-primary;
+    outline: none;
+    resize: none;
+    font: inherit;
+    color: inherit;
 
-    .btn {
-      flex: 1;
-      min-width: 0;
-      padding: 0 8px;
-
-      &:not(:last-child) {
-        border-right: 0;
-        border-top-right-radius: 0;
-        border-bottom-right-radius: 0;
-      }
-      &:not(:first-child) {
-        border-top-left-radius: 0;
-        border-bottom-left-radius: 0;
-      }
+    &:focus {
+      border-color: @accent-primary;
     }
+  }
 
-    .btn.ACCEPTED {
-      background: @color-success;
-      color: @white;
-    }
+  // Someone's own words, so it reads as text rather than as subtext.
+  .event-panel-proposed-comment {
+    padding-left: 8px;
+    border-left: 3px solid color-mix(in srgb, @accent-primary 28%, @background-primary);
+  }
 
-    .btn.TENTATIVE {
-      background: @gray-light;
-      color: @white;
-    }
-
-    .btn.DECLINED {
-      background: @color-error;
-      color: @white;
-    }
+  // 2px from the time row, against the section's usual gap.
+  .event-panel-proposal-hint {
+    margin-bottom: -2px;
   }
 
   .event-panel-calendar-swatch {

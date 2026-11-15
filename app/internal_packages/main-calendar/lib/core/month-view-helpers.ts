@@ -1,4 +1,5 @@
 import { Moment } from 'moment-timezone';
+import { BAR_HEIGHT, EVENT_GAP } from './calendar-constants';
 import { CalendarDate, CalendarDateUtils } from 'mailspring-exports';
 import { EventOccurrence, occurrenceStartUnix } from './calendar-data-source';
 
@@ -16,6 +17,19 @@ export interface WeekBarsLayout {
   /** Hidden bars are left out. */
   bars: MonthViewBar[];
   hiddenCountByDay: number[];
+}
+
+// From nylas-calendar.less: the week's bottom border, .month-view-day-header's height and
+// .month-view-week-bars' bottom inset, then @month-view-event-height and the bars' row-gap.
+const WEEK_CHROME_HEIGHT = 1 + 32 + 2;
+
+/**
+ * The lanes a week row `weekHeight` px tall shows in full. A lane cut off at the bottom would hide
+ * "+N more" when that lane holds it, so only whole lanes count, and there's always one.
+ */
+export function lanesThatFit(weekHeight: number) {
+  const barsHeight = weekHeight - WEEK_CHROME_HEIGHT;
+  return Math.max(1, Math.floor((barsHeight + EVENT_GAP) / (BAR_HEIGHT + EVENT_GAP)));
 }
 
 /** The day's `data-calendar-start`/`-end`: what the drag hit-test reads off a cell, a bar or "+N more". */

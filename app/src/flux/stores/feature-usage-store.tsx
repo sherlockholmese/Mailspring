@@ -4,7 +4,10 @@ class NoProAccessError extends Error {}
 
 export interface FeatureLexicon {
   headerText: string;
+  // %1$@ is the quota and %2$@ the period ("week" or "month").
   rechargeText: string;
+  // Used instead of rechargeText when the quota never resets (period 'unlimited'). %1$@ is the quota.
+  rechargeTextAllTime?: string;
   iconUrl: string;
 }
 
