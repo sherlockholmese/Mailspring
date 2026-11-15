@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "features": [
+    {
+      "id": "local-views-home",
+      "reason": "Use local starters and files without importing the removed hosted agent.",
+      "redirects": [
+        {
+          "path": "app/internal_packages/views/lib/home/views-home.tsx",
+          "exports": ["export { LocalViewsHome as ViewsHome } from './local-views-home';"]
+        }
+      ],
+      "local": [
+        "app/internal_packages/views/lib/home/local-views-home.tsx",
+        "app/internal_packages/views/specs/view-local-home-spec.tsx"
+      ],
+      "review": [
+        "app/internal_packages/views/lib/views-root.tsx",
+        "app/internal_packages/views/specs/*home*spec*"
+      ]
+    },
+    {
+      "id": "quota-free-features",
+      "reason": "Keep the public plugin API while disabling subscriptions and usage reporting. Review upstream API additions against the local contract.",
+      "redirects": [
+        {
+          "path": "app/src/flux/stores/feature-usage-store.tsx",
+          "exports": [
+            "export type { FeatureLexicon } from '../../fork/feature-usage-contract';",
+            "export { FeatureUsageStore } from '../../fork/local-feature-usage-store';"
+          ]
+        }
+      ],
+      "local": [
+        "app/src/fork/feature-usage-contract.ts",
+        "app/src/fork/local-feature-usage-store.ts",
+        "app/spec/stores/local-feature-usage-store-spec.ts"
+      ],
+      "removed": [
+        "app/spec/stores/feature-usage-store-spec.ts",
+        "app/src/components/feature-used-up-modal.tsx",
+        "app/internal_packages/notifications/lib/items/please-subscribe-notif.tsx"
+      ],
+      "review": ["app/spec/**/*feature-usage*spec*", "app/spec/**/*quota*spec*"]
+    },
+    {
+      "id": "cloud-identity",
+      "reason": "The identity compatibility service exposes no cloud identity or entitlement and never polls or changes saved credentials.",
+      "local": [
+        "app/src/flux/stores/identity-store.ts",
+        "app/spec/stores/local-identity-store-spec.ts"
+      ],
+      "removed": [
+        "app/spec/stores/identity-store-spec.ts",
+        "app/src/components/open-identity-page-button.tsx",
+        "app/internal_packages/preferences/lib/tabs/preferences-identity.tsx",
+        "app/internal_packages/preferences/styles/preferences-identity.less",
+        "app/internal_packages/onboarding/lib/newsletter-signup.tsx",
+        "app/internal_packages/onboarding/lib/page-authenticate.tsx",
+        "app/internal_packages/onboarding/lib/page-initial-subscription.tsx",
+        "app/internal_packages/onboarding/lib/page-tutorial.tsx"
+      ],
+      "review": [
+        "app/src/flux/stores/identity-store.ts",
+        "app/spec/**/*identity*spec*",
+        "app/src/mailsync-process.ts"
+      ]
+    },
+    {
+      "id": "local-mcp-tracking",
+      "reason": "Apply tracking exclusions at tool registration. Historical open receipts remain readable; link analytics are unavailable. Retained upstream definitions have no startup network work.",
+      "local": [
+        "app/internal_packages/mcp-server/lib/local-tool-overrides.ts",
+        "app/internal_packages/mcp-server/specs/local-tool-overrides-spec.ts"
+      ],
+      "review": [
+        "app/internal_packages/mcp-server/lib/mcp-tools.ts",
+        "app/internal_packages/mcp-server/specs/*tracking*spec*",
+        "app/internal_packages/mcp-server/specs/*tool*spec*"
+      ]
+    },
+    {
+      "id": "hosted-views",
+      "reason": "Hosted authoring, quotas and sharing are removed; transfer applicable local fixes manually.",
+      "removed": [
+        "app/internal_packages/views/lib/agent/**",
+        "app/internal_packages/views/lib/authoring-panel/**",
+        "app/internal_packages/views/lib/sharing/**",
+        "app/internal_packages/views/specs/view-agent-spec.ts",
+        "app/internal_packages/views/specs/view-panel-launch-spec.ts",
+        "app/internal_packages/views/specs/view-quota-spec.ts",
+        "app/internal_packages/views/specs/view-sharing-spec.ts",
+        "app/internal_packages/views/specs/view-signing-helpers.ts",
+        "app/internal_packages/views/styles/authoring-panel.less",
+        "app/internal_packages/views/styles/view-sharing.less"
+      ],
+      "review": [
+        "app/internal_packages/views/specs/*agent*",
+        "app/internal_packages/views/specs/*panel*",
+        "app/internal_packages/views/specs/*quota*",
+        "app/internal_packages/views/specs/*sharing*",
+        "app/internal_packages/views/specs/*signing*"
+      ]
+    },
+    {
+      "id": "translation-and-sharing",
+      "reason": "Cloud translation and published mail sharing are unavailable.",
+      "removed": [
+        "app/internal_packages/translation/**",
+        "app/internal_packages/thread-sharing/**",
+        "app/internal_packages/activity/lib/dashboard/share-button.tsx"
+      ]
+    },
+    {
+      "id": "tracking-and-cloud-profiles",
+      "reason": "Do not inject tracking links or pixels or fetch cloud contact profiles.",
+      "removed": [
+        "app/internal_packages/link-tracking/**",
+        "app/internal_packages/open-tracking/lib/open-tracking-button.tsx",
+        "app/internal_packages/open-tracking/lib/open-tracking-composer-extension.ts",
+        "app/internal_packages/open-tracking/specs/open-tracking-composer-extension-spec.ts",
+        "app/internal_packages/open-tracking/assets/ic-modal-image@2x.png",
+        "app/internal_packages/open-tracking/assets/icon-composer-eye@1x.png",
+        "app/internal_packages/open-tracking/assets/icon-composer-eye@2x.png",
+        "app/internal_packages/participant-profile/lib/participant-profile-data-source.ts",
+        "app/internal_packages/participant-profile/assets/**",
+        "app/src/components/metadata-composer-toggle-button.tsx"
+      ],
+      "review": [
+        "app/internal_packages/open-tracking/lib/*",
+        "app/internal_packages/open-tracking/specs/*",
+        "app/internal_packages/participant-profile/specs/*"
+      ]
+    },
+    {
+      "id": "reporting-and-updates",
+      "reason": "Runtime Sentry reporting and upstream auto-update backends are removed.",
+      "removed": [
+        "app/src/browser/autoupdate-impl-base.ts",
+        "app/src/browser/autoupdate-impl-win32.ts",
+        "app/src/error-logger-extensions/sentry-error-reporter.js"
+      ],
+      "review": ["app/src/browser/autoupdate*", "app/src/error-logger*"]
+    }
+  ]
+}

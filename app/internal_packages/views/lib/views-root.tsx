@@ -3,7 +3,7 @@ import { Actions, FocusedContentStore, localized } from 'mailspring-exports';
 import { ViewRegistryEvents, allViews } from './view-registry';
 import { ViewHost } from './view-host';
 import { ViewsNavStore } from './views-nav';
-import { ViewsHome } from './home/views-home';
+import { LocalViewsHome } from './home/local-views-home';
 
 /** Content of the Views root sheet: the Views home. */
 export class ViewsRoot extends React.Component<Record<string, never>> {
@@ -11,7 +11,7 @@ export class ViewsRoot extends React.Component<Record<string, never>> {
   static containerStyles = { minWidth: 400, flex: 1 };
 
   render() {
-    return <ViewsHome />;
+    return <LocalViewsHome />;
   }
 }
 

@@ -5,14 +5,30 @@ set -euo pipefail
 
 UPSTREAM_URL=https://github.com/Foundry376/Mailspring.git
 UPSTREAM_REF=upstream/master
-CLOUD_PATTERN='getmailspring\.com|IdentityStore|FeatureUsageStore|Sentry|@sentry/|mailspring-api-request'
-
 cd "$(git rev-parse --show-toplevel)"
+
+case "${1:-}" in
+  --verify)
+    shift
+    exec python3 scripts/upstream_policy.py verify "$@"
+    ;;
+  --resolve)
+    shift
+    exec python3 scripts/upstream_policy.py resolve "$@"
+    ;;
+  '') ;;
+  *)
+    echo "Usage: $0 [--verify | --resolve] [--base REF] [--upstream REF]" >&2
+    exit 2
+    ;;
+esac
 
 if [ -n "$(git status --porcelain)" ]; then
   echo "Commit or stash your changes first." >&2
   exit 1
 fi
+
+python3 scripts/upstream_policy.py check
 
 git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$UPSTREAM_URL"
 git config rerere.enabled true
@@ -29,19 +45,12 @@ fi
 echo "Merging $behind upstream commits."
 
 branch="sync/upstream-$(date +%Y-%m-%d)"
+if git show-ref --verify --quiet "refs/heads/$branch"; then
+  branch="$branch-$(git rev-parse --short "$UPSTREAM_REF")"
+fi
 git switch -c "$branch"
 
 if ! git merge --no-commit --no-ff "$UPSTREAM_REF"; then
-  # Files the fork removed stay removed, but list them: upstream may have fixed a bug there
-  # that also applies to code the fork kept.
-  deleted_here=$(git status --porcelain | awk '$1 == "DU" { print $2 }')
-  if [ -n "$deleted_here" ]; then
-    echo
-    echo "Kept deleted, changed upstream:"
-    echo "$deleted_here" | sed 's/^/  /'
-    echo "$deleted_here" | xargs git rm --quiet
-  fi
-
   for lockfile in package-lock.json app/package-lock.json; do
     if git status --porcelain -- "$lockfile" | grep -q '^UU'; then
       git checkout --theirs -- "$lockfile"
@@ -51,13 +60,9 @@ if ! git merge --no-commit --no-ff "$UPSTREAM_REF"; then
   done
 fi
 
-added_cloud_code=$(git diff --cached HEAD -- app/src app/internal_packages |
-  grep -E "^\+.*($CLOUD_PATTERN)" || true)
-if [ -n "$added_cloud_code" ]; then
-  echo
-  echo "Review before committing. Upstream added cloud-related code:"
-  echo "$added_cloud_code" | cut -c1-120 | sed 's/^/  /'
-fi
+# Apply only declared redirects and deletions, including files that merged cleanly.
+# The report includes incoming source and specs even when a redirect hides their diff.
+python3 scripts/upstream_policy.py resolve
 
 remaining=$(git diff --name-only --diff-filter=U)
 echo
@@ -67,6 +72,10 @@ if [ -n "$remaining" ]; then
   echo
 fi
 echo "Next, on $branch:"
-echo "  npm install && npm run typecheck && npm run lint:check && npm test"
+echo "  git add <resolved files>"
+echo "  scripts/sync-upstream.sh --verify"
+echo "  npm run typecheck && npm run lint:check && npm test"
+echo "  python3 -m unittest discover -s scripts -p 'test_upstream_policy.py'"
+echo "Install dependencies first if package manifests or lockfiles changed."
 echo "  git commit"
 echo "  git switch master && git merge --ff-only $branch && git push origin master"

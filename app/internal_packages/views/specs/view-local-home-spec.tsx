@@ -5,7 +5,7 @@ import React from 'react';
 import ReactDOM from 'react-dom';
 import { Simulate } from 'react-dom/test-utils';
 import { LocalModelStore } from 'mailspring-exports';
-import { ViewsHome } from '../lib/home/views-home';
+import { ViewsRoot } from '../lib/views-root';
 import { allViews } from '../lib/view-registry';
 import { ViewsNavStore } from '../lib/views-nav';
 import { createUnbuiltView } from '../lib/authoring/revisions';
@@ -40,7 +40,7 @@ describe('Local-only Views home', () => {
 
   it('keeps local model status and installs a starter from its Add button', () => {
     const showView = spyOn(ViewsNavStore, 'showView');
-    ReactDOM.render(<ViewsHome />, container);
+    ReactDOM.render(<ViewsRoot />, container);
     expectNoHostedActions();
     expect(container.querySelector('.model-badge')).not.toBe(null);
     expect(container.querySelector('.views-home-empty').textContent).toContain('Add a starter');
@@ -57,7 +57,7 @@ describe('Local-only Views home', () => {
 
   it('explains incomplete local files without offering a remote chat', () => {
     createUnbuiltView('local-draft', 'Local draft');
-    ReactDOM.render(<ViewsHome />, container);
+    ReactDOM.render(<ViewsRoot />, container);
     expect(container.textContent).toContain('Missing View.jsx');
     expect(container.textContent).toContain('local folder');
     const card = container.querySelector('.views-home-card:not(.starter)');

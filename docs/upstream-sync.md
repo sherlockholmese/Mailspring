@@ -15,15 +15,73 @@ rerere replays conflict resolutions from earlier merges.
 
 The script creates a `sync/upstream-<date>` branch, merges `upstream/master`, and:
 
-- keeps fork-deleted files deleted, listing any that upstream changed
+- keeps explicitly declared cloud files deleted, including newly added files in removed packages
+- restores declared compatibility exports to their local implementations
 - regenerates `package-lock.json` and `app/package-lock.json` if they conflict
-- lists new upstream lines that look cloud-related
+- reports upstream edits and new specs for replaced features, including changes that merge cleanly
+- lists staged additions that look cloud-related, with file locations
 - turns on rerere and `zdiff3` conflict markers for this clone
 
-It stops before committing. Resolve what is left, run the checks it prints, then commit.
+It stops before committing. Unknown conflicts, including undeclared modify/delete conflicts,
+stay unresolved. Resolve these manually, then stage the resolutions and verify the actual index:
+
+```bash
+git add <resolved files>
+scripts/sync-upstream.sh --verify
+npm run typecheck && npm run lint:check && npm test
+python3 -m unittest discover -s scripts -p 'test_upstream_policy.py'
+```
+
+Install dependencies first if package manifests or lockfiles changed. `--verify` refuses
+unresolved conflicts, unstaged tracked edits, missing staged local implementations/specs,
+changed compatibility exports, and reintroduced removed files. It reruns the source/spec
+review and cloud scan after resolution, when Git can include the resolved hunks. Cloud
+mentions are review hints: compatibility code can legitimately reference a disabled service.
+
+To reapply only the declared policy during an in-progress merge:
+
+```bash
+scripts/sync-upstream.sh --resolve
+```
+
+Both commands default to `MERGE_HEAD`, falling back to `upstream/master` outside a merge.
+For a historical review, supply the previous merge base and incoming commit explicitly:
+
+```bash
+scripts/sync-upstream.sh --verify --base <previous-upstream-commit> --upstream <incoming-commit>
+```
 
 Read the list of kept-deleted files. A change there can be a bug fix that also applies to code
 the fork kept.
+
+## Policy and compatibility contracts
+
+`scripts/upstream-policy.json` records each feature's reason, local implementations and specs,
+exact compatibility exports, removed paths, and upstream paths to review. A `/**` removal
+covers a whole intentionally absent package or directory; other removals name individual
+files. Add a removal only when that whole scope is intentionally absent. The resolver never
+guesses that a new modify/delete conflict should be deleted.
+
+The Views home lives in `home/local-views-home.tsx` and is selected by `views-root.tsx`.
+`home/views-home.tsx` provides the old import name without loading hosted authoring modules.
+The quota-free store lives in `app/src/fork/local-feature-usage-store.ts`, implements
+`feature-usage-contract.ts`, and is re-exported from upstream's public module path. These
+small exports still differ from upstream's source; the manifest handles their conflicts
+deterministically and reports incoming edits for manual review. Keep upstream API additions
+that callers need in the contract. Do not import upstream cloud implementations to derive
+runtime types or instantiate them as a fallback.
+
+Fork-specific identity and quota tests have `local-` filenames. Their upstream counterparts
+are declared removed, so incoming subscription expectations cannot silently attach to a
+local replacement. Newly added specs matching the feature's review patterns are listed for
+review; they are not automatically discarded.
+
+MCP's upstream tool definitions remain intact. `local-tool-overrides.ts` applies the fork's
+policy in `defineTool` before registration: omit link analytics and substitute historical
+open-receipt reads. Overrides use the common audit/access-level wrapper and enforce the same
+account/folder access checks. Retained definitions do no network work on module load and
+unsupported handlers are never registered. Review changes to imports and initialization as
+well as handlers whenever upstream edits this module.
 
 ## Rules that keep merges easy
 
@@ -48,12 +106,17 @@ the fork kept.
 | Harper | `app/src/harper-*.ts`, `composer-grammar-check/`, `preferences/lib/tabs/harper-*` |
 | Account backup and storage | `app/src/account-backup.ts`, `account-storage-usage.ts`, `preferences/lib/tabs/preferences-accounts-backup.tsx`, `account-storage-label.tsx` |
 | Mozilla ISPDB lookup | `onboarding/lib/mozilla-ispdb.ts`, called from `TryThunderbirdAutoconfig` |
+| Local Views home | `views/lib/home/local-views-home.tsx`, selected in `views-root.tsx` |
+| Quota compatibility | `app/src/fork/feature-usage-contract.ts`, `local-feature-usage-store.ts` |
+| MCP exclusions and historical receipts | `mcp-server/lib/local-tool-overrides.ts` |
+| Sync policy | `scripts/upstream-policy.json`, `scripts/upstream_policy.py` |
 | Arch package | `app/build/create-arch-package.js`, `app/build/resources/linux/arch/` |
 | Branding | `app/package.json` names, read through `packageJSON` and `pkg` |
 
 ## Intentional differences that remain
 
-These edits to upstream files are expected to conflict now and then. Keep the fork's side.
+These edits to upstream files can conflict. Preserve the fork's behavior while incorporating
+applicable upstream fixes; use the manifest only for explicitly declared exports and removals.
 
 - **Removed cloud features:** Mailspring ID, subscriptions, translation, thread and view sharing,
   link tracking, the Views agent, Sentry reporting, and auto-update.
