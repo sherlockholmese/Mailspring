@@ -17,6 +17,8 @@ The script creates a `sync/upstream-<date>` branch, merges `upstream/master`, an
 
 - keeps explicitly declared cloud files deleted, including newly added files in removed packages
 - restores declared compatibility exports to their local implementations
+- resolves package manifests: upstream's version and dependencies with the fork's branding fields
+- applies the fork's desktop-entry substitutions, templating upstream's hardcoded names
 - regenerates `package-lock.json` and `app/package-lock.json` if they conflict
 - reports upstream edits and new specs for replaced features, including changes that merge cleanly
 - lists staged additions that look cloud-related, with file locations
@@ -34,9 +36,11 @@ python3 -m unittest discover -s scripts -p 'test_upstream_policy.py'
 
 Install dependencies first if package manifests or lockfiles changed. `--verify` refuses
 unresolved conflicts, unstaged tracked edits, missing staged local implementations/specs,
-changed compatibility exports, and reintroduced removed files. It reruns the source/spec
-review and cloud scan after resolution, when Git can include the resolved hunks. Cloud
-mentions are review hints: compatibility code can legitimately reference a disabled service.
+changed compatibility exports, reintroduced removed files, manifest branding that drifted,
+untemplated desktop entries, and a mailsync submodule bump lost to staging. It reruns the
+source/spec review and cloud scan after resolution, when Git can include the resolved hunks.
+Cloud mentions are review hints: compatibility code can legitimately reference a disabled
+service.
 
 To reapply only the declared policy during an in-progress merge:
 
@@ -64,17 +68,28 @@ guesses that a new modify/delete conflict should be deleted.
 
 The Views home lives in `home/local-views-home.tsx` and is selected by `views-root.tsx`.
 `home/views-home.tsx` provides the old import name without loading hosted authoring modules.
-The quota-free store lives in `app/src/fork/local-feature-usage-store.ts`, implements
+The signature photo picker lives in `lib/local-signature-photo-picker.tsx`;
+`lib/signature-photo-picker.tsx` re-exports it so the fork's rewrite never conflicts. The
+auto-update stub is declared as a redirect on `src/browser/autoupdate-manager.ts`, and its
+spec is `app/spec/local-autoupdate-manager-spec.ts`; the upstream spec path is declared
+removed, so incoming updater expectations cannot silently attach. The quota-free store lives
+in `app/src/fork/local-feature-usage-store.ts`, implements
 `feature-usage-contract.ts`, and is re-exported from upstream's public module path. These
 small exports still differ from upstream's source; the manifest handles their conflicts
 deterministically and reports incoming edits for manual review. Keep upstream API additions
 that callers need in the contract. Do not import upstream cloud implementations to derive
 runtime types or instantiate them as a fallback.
 
-Fork-specific identity and quota tests have `local-` filenames. Their upstream counterparts
-are declared removed, so incoming subscription expectations cannot silently attach to a
-local replacement. Newly added specs matching the feature's review patterns are listed for
-review; they are not automatically discarded.
+The `branding` feature resolves `package.json` and `app/package.json` conflicts by taking
+upstream's version and dependencies with the fork's declared `name`, `productName`, and
+`desktopName`, and templates upstream's hardcoded `mailspring` names in the Linux desktop
+entry to `<%= name %>`. Add a new desktop Exec/scheme line to its substitution rules rather
+than resolving the file by hand again.
+
+Fork-specific identity, quota, and autoupdate tests have `local-` filenames. Their upstream
+counterparts are declared removed, so incoming subscription expectations cannot silently
+attach to a local replacement. Newly added specs matching the feature's review patterns are
+listed for review; they are not automatically discarded.
 
 MCP's upstream tool definitions remain intact. `local-tool-overrides.ts` applies the fork's
 policy in `defineTool` before registration: omit link analytics and substitute historical
@@ -107,11 +122,13 @@ well as handlers whenever upstream edits this module.
 | Account backup and storage | `app/src/account-backup.ts`, `account-storage-usage.ts`, `preferences/lib/tabs/preferences-accounts-backup.tsx`, `account-storage-label.tsx` |
 | Mozilla ISPDB lookup | `onboarding/lib/mozilla-ispdb.ts`, called from `TryThunderbirdAutoconfig` |
 | Local Views home | `views/lib/home/local-views-home.tsx`, selected in `views-root.tsx` |
+| Local signature photo picker | `composer-signature/lib/local-signature-photo-picker.tsx`, re-exported by `signature-photo-picker.tsx` |
+| Disabled auto-update | `app/src/browser/autoupdate-manager.ts` stub, declared as a redirect; spec is `local-autoupdate-manager-spec.ts` |
 | Quota compatibility | `app/src/fork/feature-usage-contract.ts`, `local-feature-usage-store.ts` |
 | MCP exclusions and historical receipts | `mcp-server/lib/local-tool-overrides.ts` |
 | Sync policy | `scripts/upstream-policy.json`, `scripts/upstream_policy.py` |
 | Arch package | `app/build/create-arch-package.js`, `app/build/resources/linux/arch/` |
-| Branding | `app/package.json` names, read through `packageJSON` and `pkg` |
+| Branding | `app/package.json` names and desktop-entry templates, resolved by the `branding` policy feature |
 
 ## Intentional differences that remain
 
@@ -126,3 +143,6 @@ applicable upstream fixes; use the manifest only for explicitly declared exports
   the branding. Sentry source map upload stays in `build.js`, but only runs if
   `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, and `SENTRY_PROJECT` are set.
 - **`composer-editor.tsx`:** `spellCheck={false}`, plus Harper's editor registration.
+- **`contact-profile-photo.tsx`:** no gravatar layer, so nothing fetches a remote avatar.
+- **`webview.tsx`:** a generic loading message, without the identity server's URL.
+- **`package.json` (root):** the `bettermailspring-root` name and the `build:arch` script.

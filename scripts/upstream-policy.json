@@ -7,7 +7,9 @@
       "redirects": [
         {
           "path": "app/internal_packages/views/lib/home/views-home.tsx",
-          "exports": ["export { LocalViewsHome as ViewsHome } from './local-views-home';"]
+          "exports": [
+            "export { LocalViewsHome as ViewsHome } from './local-views-home';"
+          ]
         }
       ],
       "local": [
@@ -41,7 +43,10 @@
         "app/src/components/feature-used-up-modal.tsx",
         "app/internal_packages/notifications/lib/items/please-subscribe-notif.tsx"
       ],
-      "review": ["app/spec/**/*feature-usage*spec*", "app/spec/**/*quota*spec*"]
+      "review": [
+        "app/spec/**/*feature-usage*spec*",
+        "app/spec/**/*quota*spec*"
+      ]
     },
     {
       "id": "cloud-identity",
@@ -138,9 +143,97 @@
       "removed": [
         "app/src/browser/autoupdate-impl-base.ts",
         "app/src/browser/autoupdate-impl-win32.ts",
-        "app/src/error-logger-extensions/sentry-error-reporter.js"
+        "app/src/error-logger-extensions/sentry-error-reporter.js",
+        "app/spec/autoupdate-manager-spec.ts"
       ],
-      "review": ["app/src/browser/autoupdate*", "app/src/error-logger*"]
+      "review": [
+        "app/src/browser/autoupdate*",
+        "app/src/error-logger*"
+      ],
+      "redirects": [
+        {
+          "path": "app/src/browser/autoupdate-manager.ts",
+          "exports": [
+            "import { EventEmitter } from 'events';",
+            "",
+            "/** BetterMailspring updates are installed manually, never from the upstream release feed. */",
+            "export default class AutoUpdateManager extends EventEmitter {",
+            "  getState() {",
+            "    return 'unsupported';",
+            "  }",
+            "",
+            "  check() {}",
+            "",
+            "  install() {}",
+            "}"
+          ]
+        }
+      ],
+      "local": [
+        "app/spec/local-autoupdate-manager-spec.ts"
+      ]
+    },
+    {
+      "id": "local-signature-photo",
+      "reason": "Signature photos are chosen from local files and embedded, never uploaded to Mailspring's API.",
+      "redirects": [
+        {
+          "path": "app/internal_packages/composer-signature/lib/signature-photo-picker.tsx",
+          "exports": [
+            "export { default } from './local-signature-photo-picker';"
+          ]
+        }
+      ],
+      "local": [
+        "app/internal_packages/composer-signature/lib/local-signature-photo-picker.tsx",
+        "app/internal_packages/composer-signature/specs/local-signature-photo-spec.tsx"
+      ],
+      "review": [
+        "app/internal_packages/composer-signature/specs/*signature-photo*"
+      ]
+    },
+    {
+      "id": "branding",
+      "reason": "Branding follows package.json and desktop-file templates so builds and URLs stay BetterMailspring; manifest and desktop-entry conflicts resolve deterministically.",
+      "manifests": [
+        {
+          "path": "package.json",
+          "fields": {
+            "name": "bettermailspring-root"
+          }
+        },
+        {
+          "path": "app/package.json",
+          "fields": {
+            "name": "bettermailspring",
+            "productName": "BetterMailspring",
+            "desktopName": "BetterMailspring.desktop"
+          }
+        }
+      ],
+      "substitutions": [
+        {
+          "path": "app/build/resources/linux/Mailspring.desktop.in",
+          "replace": [
+            {
+              "find": "Exec=mailspring ",
+              "with": "Exec=<%= name %> "
+            },
+            {
+              "find": "Icon=mailspring",
+              "with": "Icon=<%= name %>"
+            },
+            {
+              "find": "x-scheme-handler/mailspring",
+              "with": "x-scheme-handler/<%= name %>"
+            },
+            {
+              "find": "mailspring://",
+              "with": "<%= name %>://"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

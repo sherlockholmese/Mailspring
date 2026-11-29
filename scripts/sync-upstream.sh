@@ -50,7 +50,15 @@ if git show-ref --verify --quiet "refs/heads/$branch"; then
 fi
 git switch -c "$branch"
 
-if ! git merge --no-commit --no-ff "$UPSTREAM_REF"; then
+merge_failed=0
+git merge --no-commit --no-ff "$UPSTREAM_REF" || merge_failed=1
+
+# Apply declared redirects, deletions, manifest branding, and desktop substitutions first.
+# Manifest resolution must precede lockfile regeneration, which reads package.json.
+# The report includes incoming source and specs even when a redirect hides their diff.
+python3 scripts/upstream_policy.py resolve
+
+if [ "$merge_failed" -eq 1 ]; then
   for lockfile in package-lock.json app/package-lock.json; do
     if git status --porcelain -- "$lockfile" | grep -q '^UU'; then
       git checkout --theirs -- "$lockfile"
@@ -59,10 +67,6 @@ if ! git merge --no-commit --no-ff "$UPSTREAM_REF"; then
     fi
   done
 fi
-
-# Apply only declared redirects and deletions, including files that merged cleanly.
-# The report includes incoming source and specs even when a redirect hides their diff.
-python3 scripts/upstream_policy.py resolve
 
 remaining=$(git diff --name-only --diff-filter=U)
 echo
