@@ -57,9 +57,8 @@ export interface CreateEventOptions {
   attendees?: Array<{ email: string; name?: string; role?: string }>;
   recurrenceRule?: string;
   transparency?: Transparency;
-  /** A TRIGGER duration such as "-PT10M" for a reminder; omitted, the event is marked as
-   * having none (see setAlarm). */
-  alarmTrigger?: string | null;
+  /** TRIGGER durations such as "-PT10M"; with none, the event is marked as having none. */
+  alarms?: string[];
 }
 
 /**
@@ -113,8 +112,9 @@ export function generateUID(): string {
  * cap is worse - an invitation is untrusted input, and `RRULE:FREQ=SECONDLY` dated 1970
  * would spin forever.
  *
- * So the budget comes from the series itself: how many steps of its own frequency fit
- * between where it starts and the end of the window, plus slack. Real calendars land far
+ * So the budget comes from the series itself: how many periods of its own frequency fit
+ * between where it starts and the end of the window, times the occurrences each period can
+ * yield, plus slack. Real calendars land far
  * below the ceiling - a weekly meeting running since 2020 needs about 300 - while a
  * frequency fine enough to be abusive exceeds it and is truncated instead of expanded.
  *
@@ -142,9 +142,31 @@ export function expansionIterationBudget(
   const step =
     (EXPANSION_STEP_SECONDS[(freq ? freq[1] : '').toUpperCase()] || EXPANSION_STEP_SECONDS.DAILY) *
     interval;
-  const steps = Math.ceil(Math.max(0, windowEndUnix - seriesStartUnix) / step) + 100;
+  const periods = Math.ceil(Math.max(0, windowEndUnix - seriesStartUnix) / step);
+  const steps = periods * occurrencesPerPeriod(rule) + 100;
   return Math.min(MAX_EXPANSION_ITERATIONS, Math.max(MIN_EXPANSION_ITERATIONS, steps));
 }
+
+/**
+ * An upper bound on how many occurrences one FREQ period of a rule yields. Each BY list can
+ * multiply the count, and a weekday without an ordinal matches every week of a month or year:
+ * `FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR` takes five steps a week. Lists that only filter the
+ * period, such as BYDAY under DAILY, are counted too; overestimating only raises the cap.
+ */
+function occurrencesPerPeriod(rule: string): number {
+  const freq = ((/FREQ=([A-Z]+)/i.exec(rule) || [])[1] || '').toUpperCase();
+  let count = 1;
+  for (const [, part, values] of rule.matchAll(/(BY[A-Z]+)=([^;]+)/gi)) {
+    const name = part.toUpperCase();
+    if (name === 'BYSETPOS') continue;
+    const matches = (value: string) =>
+      name === 'BYDAY' && !/\d/.test(value) ? WEEKS_PER_PERIOD[freq] || 1 : 1;
+    count *= values.split(',').reduce((sum, value) => sum + matches(value), 0);
+  }
+  return count;
+}
+
+const WEEKS_PER_PERIOD: { [freq: string]: number } = { MONTHLY: 5, YEARLY: 53 };
 
 /**
  * The RRULE of the first VEVENT, ignoring any that belong to a VTIMEZONE.
@@ -611,7 +633,13 @@ export function createICSString(options: CreateEventOptions): string {
     setTransparency(vevent, options.transparency);
   }
 
-  setAlarm(vevent, options.alarmTrigger || null, ical);
+  if (options.alarms?.length) {
+    options.alarms.forEach((trigger) =>
+      vevent.addSubcomponent(displayAlarm(vevent, trigger, ical))
+    );
+  } else {
+    addNoAlarmPlaceholder(vevent, ical);
+  }
 
   // Set timestamp
   vevent.addPropertyWithValue('dtstamp', nowUTC(ical));
@@ -636,7 +664,7 @@ export function bumpEventSequence(ics: string, recurrenceId?: string): string {
     root.name === 'vevent' ? [root] : (root.getAllSubcomponents('vevent') as ICALComponent[]);
   // Without a recurrenceId the master is revised; a lone occurrence is its own master.
   const target = recurrenceId
-    ? vevents.find((v) => matchesRecurrenceId(v, recurrenceId))
+    ? vevents.find((v) => isOccurrenceAt(v, recurrenceId))
     : vevents.find((v) => !v.getFirstPropertyValue('recurrence-id')) || vevents[0];
   if (!target) {
     throw new Error(
@@ -747,10 +775,20 @@ function contentApartFromRevision(vevent: ICALComponent): string {
   return JSON.stringify([name, content, components]);
 }
 
-/** Whether this VEVENT is the inline exception `recurrenceId` names, in either date form. */
-function matchesRecurrenceId(vevent: ICALComponent, recurrenceId: string): boolean {
-  const rid = vevent.getFirstPropertyValue('recurrence-id');
-  return String(rid).replace(/[^0-9TZ]/g, '') === recurrenceId.replace(/[^0-9TZ]/g, '');
+/**
+ * As written ('20260302T060000Z', '20260302', zoned wall-clock text), or for a UTC instant the same
+ * instant in any form: Google and Apple write an override's RECURRENCE-ID in the series' zone.
+ */
+function isOccurrenceAt(vevent: ICALComponent, recurrenceId: string): boolean {
+  const rid = vevent.getFirstPropertyValue('recurrence-id') as ICALTime | null;
+  if (!rid || typeof rid.toJSDate !== 'function') return false;
+  const wanted = recurrenceId.replace(/[-:]/g, '');
+  if (rid.toICALString() === wanted) return true;
+  const utc = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(wanted);
+  return (
+    !!utc &&
+    rid.toJSDate().getTime() === Date.UTC(+utc[1], +utc[2] - 1, +utc[3], +utc[4], +utc[5], +utc[6])
+  );
 }
 
 /**
@@ -972,8 +1010,6 @@ export function applyEditsToException(
     attendees?: AttendeeInput[];
     organizer?: Organizer;
     transparency?: Transparency;
-    /** See updateAlarm; undefined leaves the exception's alarms alone. */
-    alarmTrigger?: string | null;
   }
 ): string {
   const ical = getICAL();
@@ -986,7 +1022,7 @@ export function applyEditsToException(
 
   const exceptionVevent =
     (vcalendar.getAllSubcomponents('vevent') as ICALComponent[]).find((v) =>
-      matchesRecurrenceId(v, recurrenceId)
+      isOccurrenceAt(v, recurrenceId)
     ) || null;
 
   if (!exceptionVevent) {
@@ -1012,9 +1048,6 @@ export function applyEditsToException(
   }
   if (edits.transparency) {
     setTransparency(exceptionVevent, edits.transparency);
-  }
-  if (edits.alarmTrigger !== undefined) {
-    setAlarm(exceptionVevent, edits.alarmTrigger, ical);
   }
 
   exceptionVevent.updatePropertyWithValue('dtstamp', nowUTC(ical));
@@ -1320,28 +1353,15 @@ export function removeInlineException(ics: string, recurrenceId: string): string
   const vcalendar = root.name === 'vcalendar' ? root : null;
   if (!vcalendar) return ics;
 
-  // The row stores the RECURRENCE-ID as written ('20260302T060000Z', '20260302', or wall-clock
-  // text whose zone lives only on the property), so a zoned value is matched as text.
-  const wanted = recurrenceId.replace(/[-:]/g, '');
-  const utc = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(wanted);
-  const wantedMs = utc ? Date.UTC(+utc[1], +utc[2] - 1, +utc[3], +utc[4], +utc[5], +utc[6]) : null;
-
   let master: ICALComponent | null = null;
   let exception: ICALComponent | null = null;
   let slot: ICALTime | null = null;
   for (const vevent of vcalendar.getAllSubcomponents('vevent')) {
-    const ridProp = vevent.getFirstProperty('recurrence-id');
-    if (!ridProp) {
+    if (!vevent.getFirstProperty('recurrence-id')) {
       if (!master) master = vevent;
-      continue;
-    }
-    const ridValue = ridProp.getFirstValue() as ICALTime | null;
-    if (!ridValue || typeof ridValue.toJSDate !== 'function') continue;
-    const sameText = ridValue.toICALString() === wanted;
-    const sameInstant = wantedMs !== null && ridValue.toJSDate().getTime() === wantedMs;
-    if (sameText || sameInstant) {
+    } else if (isOccurrenceAt(vevent, recurrenceId)) {
       exception = vevent;
-      slot = ridValue;
+      slot = vevent.getFirstPropertyValue('recurrence-id') as ICALTime;
     }
   }
 
@@ -1503,9 +1523,7 @@ export function changeAttendees(
   const ical = getICAL();
   const { root } = parseICSString(ics);
   const vevents = veventsOf(root);
-  const targets = recurrenceId
-    ? vevents.filter((v) => matchesRecurrenceId(v, recurrenceId))
-    : vevents;
+  const targets = recurrenceId ? vevents.filter((v) => isOccurrenceAt(v, recurrenceId)) : vevents;
   if (!targets.length) {
     throw new Error(`No VEVENT to change guests on for RECURRENCE-ID ${recurrenceId}`);
   }
@@ -1547,44 +1565,63 @@ function isNoAlarmPlaceholder(alarm: ICALComponent): boolean {
 }
 
 /**
- * Points a VEVENT's first VALARM at `trigger`, adding a DISPLAY alarm when it has none, or removes
- * every VALARM for null and marks the event as having none. The editor shows only the first, so
- * any others are left as they are.
+ * Of the first VEVENT, or the occurrence at `recurrenceId`. Offsets are normalized (Google's
+ * "-P0DT0H10M0S" reads "-PT10M"); a set time or one relative to the end comes back as written.
  */
-function setAlarm(vevent: ICALComponent, trigger: string | null, ical: ICAL): void {
-  const placeholders = vevent.getAllSubcomponents('valarm').filter(isNoAlarmPlaceholder);
-  placeholders.forEach((alarm) => vevent.removeSubcomponent(alarm));
-  const alarms = vevent.getAllSubcomponents('valarm');
-  if (!trigger) {
-    alarms.forEach((alarm) => vevent.removeSubcomponent(alarm));
-    addNoAlarmPlaceholder(vevent, ical);
-    return;
-  }
-  let alarm = alarms[0];
-  if (!alarm) {
-    alarm = new ical.Component('valarm');
-    alarm.addPropertyWithValue('action', 'DISPLAY');
-    // RFC 5545 section 3.6.6 requires a DESCRIPTION on a DISPLAY alarm.
-    alarm.addPropertyWithValue('description', vevent.getFirstPropertyValue('summary') || '');
-    vevent.addSubcomponent(alarm);
-  }
-  // A new property drops VALUE=DATE-TIME and RELATED=END from the trigger it replaces.
-  alarm.removeAllProperties('trigger');
-  alarm.addPropertyWithValue('trigger', ical.Duration.fromString(trigger));
+export function getAlarmTriggers(ics: string, recurrenceId?: string): string[] {
+  const ical = getICAL();
+  const { root } = parseICSString(ics);
+  const vevent = alarmVevent(root, recurrenceId);
+  return vevent ? remindersOf(vevent).map((alarm) => triggerOf(alarm, ical)) : [];
 }
 
 /**
- * The first VEVENT's first VALARM TRIGGER, or null when it has none or is marked as having none
- * (see addNoAlarmPlaceholder). An offset from the start is normalized, so Google's
- * "-P0DT0H10M0S" reads "-PT10M"; a trigger at a set time or relative to the end comes back as
- * written.
+ * When each of an occurrence's reminders goes off, in unix seconds, and whether it's set for a
+ * fixed time. Days count on the calendar and hours by the clock (RFC 5545 section 3.3.6).
  */
-export function getAlarmTrigger(ics: string): string | null {
+export function getAlarmTimes(
+  root: ICALComponent,
+  recurrenceId: string | undefined,
+  { start, end }: { start: number; end: number }
+): { at: number; setTime: boolean }[] {
   const ical = getICAL();
-  const { event } = parseICSString(ics);
-  const alarm = event.component.getAllSubcomponents('valarm').find((a) => !isNoAlarmPlaceholder(a));
-  const trigger = alarm?.getFirstProperty('trigger');
-  if (!trigger) return null;
+  const momentTz = require('moment-timezone');
+  const vevent = alarmVevent(root, recurrenceId);
+  if (!vevent) return [];
+  return remindersOf(vevent)
+    .filter((alarm) => String(alarm.getFirstPropertyValue('action')).toUpperCase() !== 'EMAIL')
+    .map((alarm) => {
+      const trigger = alarm.getFirstProperty('trigger');
+      const value = trigger.getFirstValue();
+      if (!(value instanceof ical.Duration)) {
+        return { at: (value as ICALTime).toUnixTime(), setTime: true };
+      }
+      const from = trigger.getParameter('related') === 'END' ? end : start;
+      const sign = value.isNegative ? -1 : 1;
+      const days = sign * (value.weeks * 7 + value.days);
+      const seconds = sign * (value.hours * 3600 + value.minutes * 60 + value.seconds);
+      return { at: momentTz.unix(from).add(days, 'days').unix() + seconds, setTime: false };
+    });
+}
+
+/** The TRIGGER `seconds` before the start, spelled as getAlarmTriggers reads one back. */
+export function triggerBefore(seconds: number): string {
+  return getICAL().Duration.fromSeconds(-seconds).toString();
+}
+
+function alarmVevent(root: ICALComponent, recurrenceId?: string): ICALComponent | undefined {
+  const vevents = veventsOf(root);
+  return recurrenceId ? vevents.find((v) => isOccurrenceAt(v, recurrenceId)) : vevents[0];
+}
+
+function remindersOf(vevent: ICALComponent): ICALComponent[] {
+  return vevent
+    .getAllSubcomponents('valarm')
+    .filter((alarm) => !isNoAlarmPlaceholder(alarm) && alarm.getFirstProperty('trigger'));
+}
+
+function triggerOf(alarm: ICALComponent, ical: ICAL): string {
+  const trigger = alarm.getFirstProperty('trigger');
   const value = trigger.getFirstValue();
   if (value instanceof ical.Duration && trigger.getParameter('related') !== 'END') {
     return ical.Duration.fromSeconds(value.toSeconds()).toString();
@@ -1593,23 +1630,66 @@ export function getAlarmTrigger(ics: string): string | null {
 }
 
 /**
- * Sets the event's reminder to `trigger` (see setAlarm), or removes its reminders for null. A
- * series' moved occurrences take it too, as Google Calendar and Apple Calendar do for a reminder
- * changed on all events.
+ * Null removes, an `index` past the last adds. Moved occurrences have reminders of their own, so
+ * each follows by TRIGGER, unless `recurrenceId` names one to change alone.
  */
-export function updateAlarm(ics: string, trigger: string | null): string {
+export function editAlarm(
+  ics: string,
+  index: number,
+  trigger: string | null,
+  recurrenceId?: string
+): string {
   const ical = getICAL();
   const { root } = parseICSString(ics);
-  const vevents = root.name === 'vevent' ? [root] : root.getAllSubcomponents('vevent');
-  if (!vevents.length) {
-    throw new Error('Invalid ICS: no VEVENT component found');
+  const first = alarmVevent(root, recurrenceId);
+  if (!first) {
+    throw new Error(`No VEVENT for reminders at RECURRENCE-ID ${recurrenceId}`);
   }
-  const uid = vevents[0].getFirstPropertyValue('uid');
-  for (const vevent of vevents.filter((v) => v.getFirstPropertyValue('uid') === uid)) {
-    setAlarm(vevent, trigger, ical);
+  const uid = first.getFirstPropertyValue('uid');
+  const edited = remindersOf(first)[index];
+  const was = edited ? triggerOf(edited, ical) : null;
+  const vevents = recurrenceId
+    ? [first]
+    : veventsOf(root).filter((v) => v.getFirstPropertyValue('uid') === uid);
+  for (const vevent of vevents) {
+    const reminders = remindersOf(vevent);
+    const alarm =
+      vevent === first ? edited : reminders.find((a) => was !== null && triggerOf(a, ical) === was);
+    if (trigger === null) {
+      if (!alarm) continue;
+      vevent.removeSubcomponent(alarm);
+      if (!remindersOf(vevent).length) addNoAlarmPlaceholder(vevent, ical);
+    } else if (alarm) {
+      setTrigger(alarm, trigger, ical);
+    } else if (was === null) {
+      vevent
+        .getAllSubcomponents('valarm')
+        .filter(isNoAlarmPlaceholder)
+        .forEach((placeholder) => {
+          vevent.removeSubcomponent(placeholder);
+        });
+      vevent.addSubcomponent(displayAlarm(vevent, trigger, ical));
+    } else {
+      continue;
+    }
     vevent.updatePropertyWithValue('dtstamp', nowUTC(ical));
   }
   return root.toString();
+}
+
+function displayAlarm(vevent: ICALComponent, trigger: string, ical: ICAL): ICALComponent {
+  const alarm = new ical.Component('valarm');
+  alarm.addPropertyWithValue('action', 'DISPLAY');
+  // RFC 5545 section 3.6.6 requires a DESCRIPTION on a DISPLAY alarm.
+  alarm.addPropertyWithValue('description', vevent.getFirstPropertyValue('summary') || '');
+  setTrigger(alarm, trigger, ical);
+  return alarm;
+}
+
+function setTrigger(alarm: ICALComponent, trigger: string, ical: ICAL): void {
+  // A new property drops VALUE=DATE-TIME and RELATED=END from the trigger it replaces.
+  alarm.removeAllProperties('trigger');
+  alarm.addPropertyWithValue('trigger', ical.Duration.fromString(trigger));
 }
 
 /**
@@ -2009,6 +2089,7 @@ export function expandBetween(
         .flatMap((prop) => prop.getValues() as ICALTime[])
         .map((time) => time.toJSDate().getTime())
     );
+    const skipBefore = skippableBefore(event, exceptions, after);
     const iterator = event.iterator();
     for (let i = 0; i < maxIterations; i++) {
       const next = iterator.next();
@@ -2017,6 +2098,7 @@ export function expandBetween(
       // not the rule's. Stopping on the moved start alone would end the series at the first
       // occurrence moved past the window.
       const instant = next.toJSDate().getTime();
+      if (instant < skipBefore) continue;
       const occurrence = event.getOccurrenceDetails(next);
       const occurrenceSpan = span(occurrence);
       if (instant > before && occurrenceSpan.from > before) break;
@@ -2034,6 +2116,27 @@ export function expandBetween(
     }
   }
   return [...shownAsThemselves, ...occurrences];
+}
+
+const DAY_MS = 86400 * 1000;
+
+/**
+ * The instant (ms) before which a series' rule slots can be stepped past without reading their
+ * occurrence details. Those details convert zones and cost most of an expansion, and a series
+ * that began years ago steps through every slot since. A slot ends before the window when it
+ * starts a duration before it, give or take a day for a DST change inside the duration.
+ *
+ * An exception draws its slot at its own times, so one that reaches the window stops skipping
+ * from its slot onwards. One that ends before the window can't put its slot in it, and series
+ * usually carry those from their first weeks. A THISANDFUTURE exception shifts every later slot,
+ * so it stops skipping wherever it ends.
+ */
+function skippableBefore(series: ICALEvent, exceptions: ICALEvent[], windowStart: number) {
+  const duration = series.endDate.toJSDate().getTime() - series.startDate.toJSDate().getTime();
+  const exceptionSlots = exceptions
+    .filter((ex) => ex.modifiesFuture() || ex.endDate.toJSDate().getTime() >= windowStart)
+    .map((ex) => ex.recurrenceId.toJSDate().getTime());
+  return Math.min(windowStart - Math.max(0, duration), ...exceptionSlots) - DAY_MS;
 }
 
 export interface Occurrence {

@@ -16,6 +16,7 @@ import {
   WorkspaceStore,
 } from 'mailspring-exports';
 import { KeyCommandsRegion, ResizableRegion } from 'mailspring-component-kit';
+import { showsToolbarMenuControl } from '../../../../src/sheet-toolbar';
 import { CalendarMenuCommands } from '../calendar-menu-commands';
 import { TimeGridView } from './time-grid-view';
 import { MonthView } from './month-view';
@@ -39,6 +40,8 @@ import {
   occurrenceEndUnix,
   occurrenceSlot,
   occurrenceTimes,
+  occurrencesForEvents,
+  ownCalendarAddresses,
 } from './calendar-data-source';
 import { CalendarEventContextMenu } from './calendar-event-context-menu';
 import {
@@ -86,7 +89,7 @@ import {
   CREATE_DRAG_SNAP_SECONDS,
 } from './calendar-drag-utils';
 import {
-  deleteEvent,
+  deleteEvents,
   modifyEventWithRecurringSupport,
   updateEvent,
   ChangeScope,
@@ -103,6 +106,7 @@ import {
   withUnsentChange,
 } from './unsent-change';
 import { showUnsentChangeDialog } from './unsent-change-dialog';
+import { maxAlerts } from './alert-selector';
 
 const DISABLED_CALENDARS = 'mailspring.disabledCalendars';
 const CALENDAR_VIEW = 'mailspring.calendarView';
@@ -110,6 +114,7 @@ const AGENDA_OPEN = 'mailspring.calendarAgendaOpen';
 const AGENDA_WIDTH = 'CalendarAgenda';
 // Below 200px the longer time ranges ("11:30 AM–12:30 PM 1h 30m") no longer fit whole.
 // At its narrowest the panel still holds the date picker's 200px mini month, 8px in from each side.
+// A theme that pads the panel more raises the minimum with --event-panel-min-width.
 const AGENDA_WIDTHS = { min: 220, initial: 240, max: 300 };
 
 const VISIBLE_DAYS: { [view: string]: 1 | 7 } = {
@@ -490,14 +495,34 @@ export class MailspringCalendar extends React.Component<
     };
   }
 
+  // Kept out of state: a resize redraws only the header, not the grid.
+  _agendaWidth = AppEnv.getColumnWidth(AGENDA_WIDTH) || AGENDA_WIDTHS.initial;
+
+  _agendaMinWidth() {
+    return DOMUtils.getWorkspaceCssNumberProperty('event-panel-min-width', AGENDA_WIDTHS.min);
+  }
+
   _publishCalendarOptions() {
+    // The menu button sits after the header, so the header can't split at the agenda's edge.
+    const split =
+      this.state.agendaOpen && !this._shouldShowEmptyState() && !showsToolbarMenuControl();
     CalendarHeaderStore.setCalendarOptions({
       view: this.state.view,
       onChangeView: this.onChangeView,
       agendaOpen: this.state.agendaOpen,
       onToggleAgenda: this.onToggleAgenda,
+      // As the region clamps it, so the header splits exactly at the agenda's edge.
+      agendaWidth: split
+        ? Math.min(AGENDA_WIDTHS.max, Math.max(this._agendaMinWidth(), this._agendaWidth))
+        : null,
     });
   }
+
+  _onAgendaResize = (width: number) => {
+    AppEnv.storeColumnWidth({ id: AGENDA_WIDTH, width });
+    this._agendaWidth = width;
+    this._publishCalendarOptions();
+  };
 
   componentWillUnmount() {
     CalendarHeaderStore.setCalendarOptions(null);
@@ -618,7 +643,32 @@ export class MailspringCalendar extends React.Component<
 
   _focusEvent = (event: FocusedEventInfo) => {
     FocusedMomentStore.setFocusedMoment(moment(event.start * 1000), event);
+    this._selectIfHidden(event);
   };
+
+  _unhideCalendar(calendarId: string) {
+    const disabled: string[] = AppEnv.config.get(DISABLED_CALENDARS) || [];
+    AppEnv.config.set(
+      DISABLED_CALENDARS,
+      disabled.filter((id) => id !== calendarId)
+    );
+  }
+
+  // A drawn event selects itself as it takes focus; one on a hidden calendar isn't drawn.
+  async _selectIfHidden(event: FocusedEventInfo) {
+    if (!this.state.disabledCalendars.length) return;
+    const row = await DatabaseStore.find<Event>(
+      Event,
+      CalendarUtils.parseOccurrenceId(event.id).eventId
+    );
+    if (!row || !this.state.disabledCalendars.includes(row.calendarId)) return;
+    const occurrence = occurrencesForEvents([row], {
+      startUnix: event.start - 86400,
+      endUnix: event.start + 86400,
+      ownCalendarAddresses: ownCalendarAddresses(this.state.calendars),
+    }).find((o) => o.id === event.id);
+    if (occurrence) this._select([occurrence]);
+  }
 
   _onOpenNewCalendarEvent = ({
     title,
@@ -648,8 +698,7 @@ export class MailspringCalendar extends React.Component<
       next = [event];
     }
 
-    // Close any open popover when clicking an event (e.g., if another event's
-    // popover was open, it should close when selecting a different event)
+    // Close any open popover, such as quick add, when an event is clicked.
     Actions.closePopover();
 
     if (this._select(next) && !isEventSelected(next, event)) this._focusGrid();
@@ -727,7 +776,7 @@ export class MailspringCalendar extends React.Component<
       readOnly,
       onOpen: () =>
         this._isEditable(occurrence) ? this._editEvent(occurrence) : this._select([occurrence]),
-      onDelete: () => deleteEvent(occurrence),
+      onDelete: () => deleteEvents([occurrence]),
       onProposeNewTime: () => this._proposeNewTime(occurrence),
     }).displayMenu();
   };
@@ -839,10 +888,21 @@ export class MailspringCalendar extends React.Component<
   _onNewEventCalendarChange = (calendar: Calendar) => {
     const { newEvent } = this.state;
     if (!newEvent) return;
-    const draft = { ...newEvent.draft, calendarId: calendar.id, accountId: calendar.accountId };
+    const draft = {
+      ...newEvent.draft,
+      calendarId: calendar.id,
+      accountId: calendar.accountId,
+      alarms: newEvent.draft.alarms?.slice(0, maxAlerts(calendar.accountId)),
+    };
     this.setState({
       newEvent: { draft, occurrence: newEventOccurrence(newEvent.occurrence.id, draft) },
     });
+  };
+
+  _onNewEventAlarmsChange = (alarms: string[]) => {
+    const { newEvent } = this.state;
+    if (!newEvent) return;
+    this.setState({ newEvent: { ...newEvent, draft: { ...newEvent.draft, alarms } } });
   };
 
   /**
@@ -923,43 +983,7 @@ export class MailspringCalendar extends React.Component<
       showReadOnlyCalendarError();
       return;
     }
-    const skipped = selected.length - deletable.length;
-    // Deleting an invitation declines it; nothing here is one when every event is ours.
-    const ours = deletable.every((o) => o.isMine);
-    let message: string;
-    if (!ours) {
-      message = localized('Delete or decline these events?');
-    } else if (deletable.length === 1) {
-      message = localized('Delete this event?');
-    } else {
-      message = localized('Delete these events?');
-    }
-
-    // Show initial confirmation dialog
-    const response = require('@electron/remote').dialog.showMessageBoxSync({
-      type: 'warning',
-      buttons: [localized('Delete'), localized('Cancel')],
-      message,
-      detail: skipped
-        ? localized(
-            "%1$@ of the %2$@ selected events will be deleted. The rest are on read-only calendars and can't be changed.",
-            deletable.length,
-            selected.length
-          )
-        : ours
-          ? localized('Are you sure you want to delete the selected event(s)?')
-          : localized(
-              `Are you sure you want to delete or decline invitations for the selected event(s)?`
-            ),
-    });
-
-    if (response !== 0) {
-      return; // User cancelled
-    }
-
-    for (const occurrence of deletable) {
-      await deleteEvent(occurrence);
-    }
+    await deleteEvents(deletable, selected.length - deletable.length);
   };
 
   /**
@@ -1514,10 +1538,10 @@ export class MailspringCalendar extends React.Component<
       <ResizableRegion
         handle={ResizableRegion.Handle.Left}
         style={{ height: '100%', flexShrink: 0 }}
-        initialWidth={AppEnv.getColumnWidth(AGENDA_WIDTH) || AGENDA_WIDTHS.initial}
-        minWidth={AGENDA_WIDTHS.min}
+        initialWidth={this._agendaWidth}
+        minWidth={this._agendaMinWidth()}
         maxWidth={AGENDA_WIDTHS.max}
-        onResize={(width) => AppEnv.storeColumnWidth({ id: AGENDA_WIDTH, width })}
+        onResize={this._onAgendaResize}
       >
         <div className="calendar-right-panel" onFocus={this._onRightPanelFocus}>
           <AgendaContainer
@@ -1545,11 +1569,18 @@ export class MailspringCalendar extends React.Component<
                   ? this._dropNewEvent
                   : this._isCalendarReadOnly(event.calendarId)
                     ? undefined
-                    : () => deleteEvent(event)
+                    : () => deleteEvents([event])
               }
               onDiscard={newEvent ? this._dropNewEvent : undefined}
+              onUnhideCalendar={
+                this.state.disabledCalendars.includes(event.calendarId)
+                  ? () => this._unhideCalendar(event.calendarId)
+                  : undefined
+              }
               calendarChoices={newEvent ? this._newEventCalendarChoices() : undefined}
               onCalendarChange={this._onNewEventCalendarChange}
+              newEventAlarms={newEvent?.draft.alarms}
+              onNewEventAlarmsChange={this._onNewEventAlarmsChange}
             />
           )}
         </div>

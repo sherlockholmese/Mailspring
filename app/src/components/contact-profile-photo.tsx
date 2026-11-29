@@ -1,7 +1,7 @@
 import React from 'react';
 import { Contact } from '../flux/models/contact';
 import * as Utils from '../flux/models/utils';
-import { RetinaImg } from './retina-img';
+import { LoadingSpinner } from './loading-spinner';
 
 export class ContactProfilePhoto extends React.Component<{
   contact: Contact;
@@ -25,12 +25,7 @@ export class ContactProfilePhoto extends React.Component<{
     if (loading) {
       content = (
         <div className="default-profile-image">
-          <RetinaImg
-            className="spinner"
-            style={{ width: 20, height: 20 }}
-            name="inline-loading-spinner.gif"
-            mode={RetinaImg.Mode.ContentDark}
-          />
+          <LoadingSpinner size={20} />
         </div>
       );
     }

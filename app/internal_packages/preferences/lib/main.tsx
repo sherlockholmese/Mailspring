@@ -12,6 +12,7 @@ import {
 import { NavRailItem } from 'mailspring-component-kit';
 
 import PreferencesRoot from './preferences-root';
+import { PreferencesSidebar } from './preferences-sidebar';
 
 function whoMenuItems(): Electron.MenuItemConstructorOptions[] {
   const account = AccountStore.accounts()[0];
@@ -101,12 +102,15 @@ export function activate() {
     'Preferences',
     { root: true },
     {
-      list: ['Preferences'],
-      split: ['Preferences'],
-      splitVertical: ['Preferences'],
+      list: ['PreferencesSidebar', 'Preferences'],
+      split: ['PreferencesSidebar', 'Preferences'],
+      splitVertical: ['PreferencesSidebar', 'Preferences'],
     }
   );
 
+  ComponentRegistry.register(PreferencesSidebar, {
+    location: WorkspaceStore.Location.PreferencesSidebar,
+  });
   ComponentRegistry.register(PreferencesRoot, {
     location: WorkspaceStore.Location.Preferences,
   });
